@@ -1,0 +1,97 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "workspace": {
+            "type": "String"
+        }
+    },
+    "resources": [
+        {
+            "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/71748853-74b7-4cab-9baf-533ec3b1da5a')]",
+            "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/71748853-74b7-4cab-9baf-533ec3b1da5a')]",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "kind": "Scheduled",
+            "apiVersion": "2023-12-01-preview",
+            "properties": {
+                "displayName": "DET-001 - Repeated Logon Failures Followed by Success",
+                "description": "Detects five or more failed Windows authentication attempts followed by a successful logon within 10 minutes for the same account, host, domain, and logon type. This pattern may indicate successful password guessing or potential credential compromise.\n\nUses ingestion-aware correlation to reduce duplicate alerts across overlapping scheduled query windows.\n\nMITRE ATT&CK: T1110.001 - Password Guessing.\nDetection author: Wesam Basli.",
+                "severity": "Medium",
+                "enabled": true,
+                "query": "// DET-001: Scheduled Analytics Detection\r\n// MITRE ATT&CK: T1110.001 - Password Guessing\r\n// Author: Wesam Basli\r\nlet Lookback = 20m;\r\nlet CorrelationWindow = 10m;\r\nlet RuleFrequency = 5m;\r\nlet FailureThreshold = 5;\r\nlet AuthenticationEvents = materialize(\r\n    SecurityEvent\r\n    | where TimeGenerated >= ago(Lookback)\r\n    | where EventID in (4624, 4625)\r\n    | extend Host = tolower(Computer),\r\n        UserName = tolower(TargetUserName),\r\n        Domain = tolower(TargetDomainName),\r\n        LoginType = toint(LogonType),\r\n        SourceIP = tostring(IpAddress),\r\n        IngestedAt = ingestion_time()\r\n    | where LoginType in (2, 3, 10)\r\n    | where isnotempty(UserName) and UserName != \"-\"\r\n    | where isnotempty(Domain) and Domain != \"-\"\r\n    | where isnotnull(IngestedAt)\r\n    | summarize IngestedAt = min(IngestedAt)\r\n        by TimeGenerated, EventID, EventRecordId,\r\n        Host, UserName, Domain, LoginType, SourceIP\r\n);\r\nlet FailedLogons = AuthenticationEvents\r\n    | where EventID == 4625\r\n    | project Host, UserName, Domain, LoginType,\r\n        FailureTime = TimeGenerated,\r\n        FailureIP = SourceIP,\r\n        FailureIngestedAt = IngestedAt;\r\nlet SuccessfulLogons = AuthenticationEvents\r\n    | where EventID == 4624\r\n    | project Host, UserName, Domain, LoginType,\r\n        SuccessTime = TimeGenerated,\r\n        SuccessRecordID = EventRecordId,\r\n        SuccessIP = SourceIP,\r\n        SuccessIngestedAt = IngestedAt;\r\nFailedLogons\r\n| join kind=inner SuccessfulLogons\r\n    on Host, UserName, Domain, LoginType\r\n| where FailureTime < SuccessTime\r\n| where FailureTime >= SuccessTime - CorrelationWindow\r\n| summarize\r\n    FailureCount = count(),\r\n    PreviouslyAvailableFailures = countif(\r\n        FailureIngestedAt <= ago(RuleFrequency)),\r\n    FirstFailure = min(FailureTime),\r\n    LastFailure = max(FailureTime),\r\n    FailureSourceIPs = make_set_if(\r\n        FailureIP,\r\n        isnotempty(FailureIP) and FailureIP != \"-\", 20)\r\n    by Host, UserName, Domain, LoginType,\r\n    SuccessTime, SuccessRecordID, SuccessIP, SuccessIngestedAt\r\n| where FailureCount >= FailureThreshold\r\n| where SuccessIngestedAt > ago(RuleFrequency)\r\n    or PreviouslyAvailableFailures < FailureThreshold\r\n| extend\r\n    TimeGenerated = SuccessTime,\r\n    DetectionID = \"DET-001\",\r\n    Account = strcat(Domain, \"\\\\\", UserName),\r\n    TimeToSuccessSeconds =\r\n        datetime_diff(\"second\", SuccessTime, FirstFailure)\r\n| project TimeGenerated, DetectionID, Host,\r\n    Account, UserName, Domain, LoginType,\r\n    FailureCount, PreviouslyAvailableFailures,\r\n    FirstFailure, LastFailure, SuccessTime,\r\n    TimeToSuccessSeconds, FailureSourceIPs,\r\n    SuccessIP, SuccessRecordID, SuccessIngestedAt\r\n| order by SuccessTime desc\r\n",
+                "queryFrequency": "PT5M",
+                "queryPeriod": "PT20M",
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "suppressionDuration": "PT5H",
+                "suppressionEnabled": false,
+                "startTimeUtc": null,
+                "tactics": [
+                    "CredentialAccess"
+                ],
+                "techniques": [
+                    "T1110"
+                ],
+                "subTechniques": [
+                    "T1110.001"
+                ],
+                "alertRuleTemplateName": null,
+                "incidentConfiguration": {
+                    "createIncident": true,
+                    "groupingConfiguration": {
+                        "enabled": true,
+                        "reopenClosedIncident": false,
+                        "lookbackDuration": "PT1H",
+                        "matchingMethod": "AllEntities",
+                        "groupByEntities": [],
+                        "groupByAlertDetails": [],
+                        "groupByCustomDetails": []
+                    }
+                },
+                "eventGroupingSettings": {
+                    "aggregationKind": "AlertPerResult"
+                },
+                "alertDetailsOverride": {
+                    "alertDescriptionFormat": "Account {{Account}} on host {{Host}} experienced {{FailureCount}} failed authentication attempts followed by a successful logon within the configured correlation window. Investigate for potential password guessing or legitimate authentication retries.",
+                    "alertDynamicProperties": []
+                },
+                "customDetails": {
+                    "DetectionID": "DetectionID",
+                    "FailureCount": "FailureCount",
+                    "LoginType": "LoginType",
+                    "FirstFailure": "FirstFailure",
+                    "LastFailure": "LastFailure",
+                    "SuccessTime": "SuccessTime",
+                    "SuccessRecordID": "SuccessRecordID",
+                    "TimeToSuccessSeconds": "TimeToSuccessSeconds"
+                },
+                "entityMappings": [
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Name",
+                                "columnName": "UserName"
+                            },
+                            {
+                                "identifier": "NTDomain",
+                                "columnName": "Domain"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "Host",
+                        "fieldMappings": [
+                            {
+                                "identifier": "HostName",
+                                "columnName": "Host"
+                            }
+                        ]
+                    }
+                ],
+                "sentinelEntitiesMappings": null,
+                "templateVersion": null
+            }
+        }
+    ]
+}

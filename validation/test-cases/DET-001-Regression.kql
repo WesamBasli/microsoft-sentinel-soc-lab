@@ -1,0 +1,142 @@
+﻿let BaseTime = now();
+let Expected = datatable(
+    TestCase: string,
+    FailureCount: long,
+    FailureAgeMinutes: long,
+    SuccessPresent: bool,
+    SameHost: bool,
+    FreshSuccess: bool,
+    FreshLastFailure: bool,
+    ExpectedMatch: bool
+)
+[
+    "threshold_met",       5,  9, true,  true,  true,  false, true,
+    "below_threshold",     4,  9, true,  true,  true,  false, false,
+    "outside_window",      5, 18, true,  true,  true,  false, false,
+    "no_success",          5,  9, false, true,  true,  false, false,
+    "different_host",      5,  9, true,  false, true,  false, false,
+    "previously_handled",  5,  9, true,  true,  false, false, false,
+    "delayed_threshold",   5,  9, true,  true,  false, true,  true,
+    "duplicate_record",    4,  9, true,  true,  true,  false, false
+];
+let Failures = Expected
+    | mv-expand Sequence = range(1, FailureCount, 1) to typeof(long)
+    | project
+        TimeGenerated = BaseTime - FailureAgeMinutes * 1m + Sequence * 1s,
+        EventID = 4625,
+        EventRecordId = tostring(Sequence),
+        Computer = "test-host",
+        TargetUserName = TestCase,
+        TargetDomainName = "TESTLAB",
+        LogonType = 3,
+        IpAddress = "192.0.2.10",
+        FixtureIngestedAt = iff(
+            FreshLastFailure and Sequence == FailureCount,
+            BaseTime - 1m,
+            BaseTime - 6m
+        );
+let Successes = Expected
+    | where SuccessPresent
+    | project
+        TimeGenerated = BaseTime - 7m,
+        EventID = 4624,
+        EventRecordId = "100",
+        Computer = iff(SameHost, "test-host", "other-host"),
+        TargetUserName = TestCase,
+        TargetDomainName = "TESTLAB",
+        LogonType = 3,
+        IpAddress = "192.0.2.10",
+        FixtureIngestedAt = iff(
+            FreshSuccess,
+            BaseTime - 1m,
+            BaseTime - 6m
+        );
+let FixtureEvents = union Failures, Successes,
+    (Failures
+     | where TargetUserName == "duplicate_record"
+     | where EventRecordId == "1");
+// DET-001: Scheduled Analytics Detection
+// MITRE ATT&CK: T1110.001 - Password Guessing
+// Author: Wesam Basli
+let Lookback = 20m;
+let CorrelationWindow = 10m;
+let RuleFrequency = 5m;
+let FailureThreshold = 5;
+let AuthenticationEvents = materialize(
+    FixtureEvents
+    | where TimeGenerated >= ago(Lookback)
+    | where EventID in (4624, 4625)
+    | extend Host = tolower(Computer),
+        UserName = tolower(TargetUserName),
+        Domain = tolower(TargetDomainName),
+        LoginType = toint(LogonType),
+        SourceIP = tostring(IpAddress),
+        IngestedAt = FixtureIngestedAt
+    | where LoginType in (2, 3, 10)
+    | where isnotempty(UserName) and UserName != "-"
+    | where isnotempty(Domain) and Domain != "-"
+    | where isnotnull(IngestedAt)
+    | summarize IngestedAt = min(IngestedAt)
+        by TimeGenerated, EventID, EventRecordId,
+        Host, UserName, Domain, LoginType, SourceIP
+);
+let FailedLogons = AuthenticationEvents
+    | where EventID == 4625
+    | project Host, UserName, Domain, LoginType,
+        FailureTime = TimeGenerated,
+        FailureIP = SourceIP,
+        FailureIngestedAt = IngestedAt;
+let SuccessfulLogons = AuthenticationEvents
+    | where EventID == 4624
+    | project Host, UserName, Domain, LoginType,
+        SuccessTime = TimeGenerated,
+        SuccessRecordID = EventRecordId,
+        SuccessIP = SourceIP,
+        SuccessIngestedAt = IngestedAt;
+let ActualMatches = (FailedLogons
+| join kind=inner SuccessfulLogons
+    on Host, UserName, Domain, LoginType
+| where FailureTime < SuccessTime
+| where FailureTime >= SuccessTime - CorrelationWindow
+| summarize
+    FailureCount = count(),
+    PreviouslyAvailableFailures = countif(
+        FailureIngestedAt <= ago(RuleFrequency)),
+    FirstFailure = min(FailureTime),
+    LastFailure = max(FailureTime),
+    FailureSourceIPs = make_set_if(
+        FailureIP,
+        isnotempty(FailureIP) and FailureIP != "-", 20)
+    by Host, UserName, Domain, LoginType,
+    SuccessTime, SuccessRecordID, SuccessIP, SuccessIngestedAt
+| where FailureCount >= FailureThreshold
+| where SuccessIngestedAt > ago(RuleFrequency)
+    or PreviouslyAvailableFailures < FailureThreshold
+| extend
+    TimeGenerated = SuccessTime,
+    DetectionID = "DET-001",
+    Account = strcat(Domain, "\\", UserName),
+    TimeToSuccessSeconds =
+        datetime_diff("second", SuccessTime, FirstFailure)
+| project TimeGenerated, DetectionID, Host,
+    Account, UserName, Domain, LoginType,
+    FailureCount, PreviouslyAvailableFailures,
+    FirstFailure, LastFailure, SuccessTime,
+    TimeToSuccessSeconds, FailureSourceIPs,
+    SuccessIP, SuccessRecordID, SuccessIngestedAt
+| order by SuccessTime desc
+);
+Expected
+| project TestCase, ExpectedMatch
+| join kind=leftouter (
+    ActualMatches
+    | summarize MatchCount = count() by TestCase = UserName
+) on TestCase
+| extend ActualMatch = coalesce(MatchCount, 0) > 0
+| extend TestResult = iff(
+    ActualMatch == ExpectedMatch,
+    "PASS",
+    "FAIL"
+)
+| project TestCase, ExpectedMatch, ActualMatch, TestResult
+| order by TestCase asc

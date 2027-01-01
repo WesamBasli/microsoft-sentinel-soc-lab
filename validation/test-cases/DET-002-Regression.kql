@@ -1,0 +1,153 @@
+﻿let BaseTime = now();
+let Expected = datatable(
+    TestCase: string,
+    ProcessName: string,
+    CommandLine: string,
+    EventKind: string,
+    Fresh: bool,
+    HasGuid: bool,
+    ExpectedCount: long,
+    ExpectedReason: string
+)
+[
+    "encoded_flag", "powershell.exe", "powershell.exe -EncodedCommand TEST_TOKEN", "normal", true, true, 1, "Encoded PowerShell command",
+    "encoded_alias", "pwsh.exe", "pwsh.exe -enc TEST_TOKEN", "normal", true, true, 1, "Encoded PowerShell command",
+    "hidden_bypass", "powershell.exe", "powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden", "normal", true, true, 1, "Execution policy override with hidden window",
+    "combined_indicators", "powershell.exe", "powershell.exe -enc TEST_TOKEN -ExecutionPolicy Bypass -WindowStyle Hidden", "normal", true, true, 1, "Encoded command and concealed policy override",
+    "normal_execution", "powershell.exe", "powershell.exe -NoProfile", "normal", true, true, 0, "",
+    "hidden_only", "powershell.exe", "powershell.exe -WindowStyle Hidden", "normal", true, true, 0, "",
+    "bypass_only", "powershell.exe", "powershell.exe -ExecutionPolicy Bypass", "normal", true, true, 0, "",
+    "non_powershell", "notepad.exe", "notepad.exe -enc TEST_TOKEN", "normal", true, true, 0, "",
+    "wrong_channel", "powershell.exe", "powershell.exe -enc TEST_TOKEN", "channel", true, true, 0, "",
+    "wrong_eventid", "powershell.exe", "powershell.exe -enc TEST_TOKEN", "eventid", true, true, 0, "",
+    "old_ingestion", "powershell.exe", "powershell.exe -enc TEST_TOKEN", "normal", false, true, 0, "",
+    "missing_guid", "powershell.exe", "powershell.exe -enc TEST_TOKEN", "normal", true, false, 0, "",
+    "duplicate_process", "powershell.exe", "powershell.exe -enc TEST_TOKEN", "normal", true, true, 1, "Encoded PowerShell command"
+];
+let BaseEvents = Expected
+    | extend
+        Image = strcat("C:\\Test\\", ProcessName),
+        ProcessGuid = iff(HasGuid, strcat("test-", TestCase), "")
+    | project
+        TimeGenerated = BaseTime - 10m,
+        Computer = TestCase,
+        EventLog = iff(
+            EventKind == "channel",
+            "Application",
+            "Microsoft-Windows-Sysmon/Operational"
+        ),
+        EventID = iff(EventKind == "eventid", 2, 1),
+        FixtureIngestedAt = iff(
+            Fresh,
+            BaseTime - 1m,
+            BaseTime - 6m
+        ),
+        EventData = strcat(
+            '<DataItem><EventData>',
+            '<Data Name="Image">', Image, '</Data>',
+            '<Data Name="CommandLine">', CommandLine, '</Data>',
+            '<Data Name="ParentImage">C:\\Test\\parent.exe</Data>',
+            '<Data Name="ProcessGuid">', ProcessGuid, '</Data>',
+            '<Data Name="ProcessId">1000</Data>',
+            '<Data Name="User">TESTLAB\\synthetic-user</Data>',
+            '<Data Name="Hashes">TEST_HASH</Data>',
+            '</EventData></DataItem>'
+        );
+let FixtureEvents = union BaseEvents,
+    (BaseEvents
+     | where Computer == "duplicate_process"
+     | extend FixtureIngestedAt = BaseTime - 30s);
+// DET-002: Suspicious PowerShell Execution
+// MITRE ATT&CK: T1059.001 - PowerShell
+// Author: Wesam Basli
+let Lookback = 15m;
+let RuleFrequency = 5m;
+let ActualMatches = (FixtureEvents
+| where TimeGenerated >= ago(Lookback)
+| where EventLog =~ "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| extend IngestedAt = FixtureIngestedAt, ParsedXML = parse_xml(tostring(EventData))
+| mv-apply Field = ParsedXML.DataItem.EventData.Data on (
+    summarize Fields = make_bag(
+        bag_pack(
+            tostring(Field["@Name"]),
+            tostring(Field["#text"])
+        )
+    )
+)
+| extend
+    Host = tolower(Computer),
+    Image = tostring(Fields.Image),
+    CommandLine = tostring(Fields.CommandLine),
+    ParentImage = tostring(Fields.ParentImage),
+    ProcessGuid = tostring(Fields.ProcessGuid),
+    ProcessId = tostring(Fields.ProcessId),
+    Account = tostring(Fields.User),
+    Hashes = tostring(Fields.Hashes)
+| where Image endswith "\\powershell.exe"
+    or Image endswith "\\pwsh.exe"
+| extend Cmd = tolower(CommandLine)
+| extend
+    EncodedCommand = Cmd matches regex
+        @"(^|\s)-(encodedcommand|enc)(\s|:|$)",
+    ExecutionPolicyBypass = Cmd matches regex
+        @"(^|\s)-executionpolicy\s+bypass(\s|$)",
+    HiddenWindow = Cmd matches regex
+        @"(^|\s)-windowstyle\s+hidden(\s|$)",
+    NoProfile = Cmd matches regex
+        @"(^|\s)-noprofile(\s|$)",
+    NonInteractive = Cmd matches regex
+        @"(^|\s)-noninteractive(\s|$)"
+| where EncodedCommand
+    or (ExecutionPolicyBypass and HiddenWindow)
+| extend
+    DetectionID = "DET-002",
+    DetectionReason = case(
+        EncodedCommand and ExecutionPolicyBypass and HiddenWindow,
+            "Encoded command and concealed policy override",
+        EncodedCommand,
+            "Encoded PowerShell command",
+        "Execution policy override with hidden window")
+| extend AccountParts = split(Account, "\\")
+| extend
+    UserName = iff(array_length(AccountParts) >= 2,
+        tostring(AccountParts[1]), Account),
+    Domain = iff(array_length(AccountParts) >= 2,
+        tostring(AccountParts[0]), "")
+| project
+    TimeGenerated, IngestedAt, DetectionID, Host, Account, UserName, Domain,
+    Image, CommandLine, ParentImage,
+    ProcessGuid, ProcessId, Hashes,
+    EncodedCommand, ExecutionPolicyBypass,
+    HiddenWindow, NoProfile, NonInteractive,
+    DetectionReason
+| where isnotempty(ProcessGuid) and isnotnull(IngestedAt)
+| summarize arg_min(IngestedAt, *) by Host, ProcessGuid
+| where IngestedAt > ago(RuleFrequency)
+| order by TimeGenerated desc
+);
+Expected
+| project TestCase, ExpectedCount, ExpectedReason
+| join kind=leftouter (
+    ActualMatches
+    | summarize
+        MatchCount = count(),
+        ActualReason = take_any(DetectionReason)
+        by TestCase = Host
+) on TestCase
+| extend ActualCount = coalesce(MatchCount, 0)
+| extend ActualReason = tostring(ActualReason)
+| extend TestResult = iff(
+    ActualCount == ExpectedCount
+    and ActualReason == ExpectedReason,
+    "PASS",
+    "FAIL"
+)
+| project
+    TestCase,
+    ExpectedCount,
+    ActualCount,
+    ExpectedReason,
+    ActualReason,
+    TestResult
+| order by TestCase asc

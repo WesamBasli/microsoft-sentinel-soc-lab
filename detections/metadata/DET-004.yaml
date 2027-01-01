@@ -1,0 +1,157 @@
+﻿id: DET-004
+title: Azure NSG Security Rule Modification
+status: deployed_validated
+version: "0.3.0"
+author: Wesam Basli
+created: 2026-12-30
+severity: medium
+
+description: >
+  Detects successful creation, modification, or deletion
+  of individual Azure Network Security Group security rules
+  using Azure Activity administrative telemetry.
+
+mitre_attack:
+  tactic: Defense Impairment
+  technique: T1686
+  subtechnique: T1686.001
+  subtechnique_name: Cloud Firewall
+  legacy_sentinel_mapping:
+    tactic: Defense Evasion
+    technique: T1562
+    subtechnique: T1562.007
+
+data_sources:
+  - table: AzureActivity
+    category: Administrative
+
+detection:
+  operations:
+    - Microsoft.Network/networkSecurityGroups/securityRules/write
+    - Microsoft.Network/networkSecurityGroups/securityRules/delete
+  accepted_statuses:
+    - Success
+    - Succeeded
+  excluded_operations:
+    - Parent NSG operations
+    - Resource tag modifications
+    - Failed operations
+    - Intermediate operation states
+
+analytics_rule:
+  type: Scheduled
+  enabled: true
+  query_frequency_minutes: 5
+  query_lookback_minutes: 30
+  alert_threshold: 0
+  alert_threshold_operator: GreaterThan
+  event_grouping: AlertPerResult
+  suppression_enabled: false
+  incident_creation: true
+  incident_grouping_enabled: true
+  incident_grouping_window_minutes: 60
+  incident_grouping_method: MatchingAllEntities
+  reopen_closed_incidents: false
+  entity_mappings:
+    - entity: Account
+      identifiers:
+        Name: ActorUserName
+        UPNSuffix: ActorUPNSuffix
+    - entity: IP
+      identifiers:
+        Address: ActorIP
+    - entity: AzureResource
+      identifiers:
+        ResourceId: NSGResourceId
+  custom_details_count: 10
+
+validation:
+  canonical:
+    status: passed
+    positive_tests: 3
+    negative_tests: 3
+    true_positives: 3
+    true_negatives: 3
+    false_positives: 0
+    false_negatives: 0
+    controlled_accuracy_percent: 100
+    average_positive_ingestion_delay_seconds: 206.67
+    test_cases:
+      P01: Successful security rule creation
+      P02: Successful description-only rule modification
+      P03: Successful security rule deletion
+      N01: Successful parent NSG creation
+      N02: Policy-denied parent NSG update
+      N03: Successful resource tag modification
+
+  scheduled:
+    status: passed
+    baseline_matches: 0
+    positive_tests: 2
+    negative_tests: 1
+    historical_replay_matches: 2
+    ingestion_window_expiration_verified: true
+    deduplication_key: EventDataId
+    fallback_deduplication: SHA256
+    entity_enrichment_verified: true
+
+  end_to_end:
+    status: passed
+    positive_tests: 1
+    negative_tests: 1
+    alerts_generated: 1
+    incidents_generated: 1
+    negative_alerts_observed: 0
+    incident_number: 4
+    severity: Medium
+    entities_verified: 3
+    custom_details_verified: 10
+    event_time_utc: "2026-12-30T22:49:58.325Z"
+    ingestion_time_utc: "2026-12-30T22:52:10.003Z"
+    alert_time_utc: "2026-12-30T22:58:35.144Z"
+    ingestion_delay_seconds: 131.678
+    ingestion_to_alert_seconds: 385.141
+    total_detection_latency_seconds: 516.819
+    configuration_correction: >
+      Initial scheduling units were incorrectly set to hours.
+      The configuration was corrected, re-exported, and verified
+      before the successful automatic alert was observed.
+
+  cleanup:
+    status: passed
+    temporary_nsg_deleted: true
+    original_nsg_preserved: true
+    parent_deletion_telemetry_verified: true
+    cleanup_detection_eligible_events: 0
+    terraform_drift_detected: false
+    terraform_plan_exit_code: 0
+
+  test_script:
+    syntax_validation: passed
+    parse_errors: 0
+    packaged_runtime_validation: pending_phase_9
+
+false_positives:
+  - Authorized firewall administration
+  - Infrastructure-as-code deployments
+  - Routine security policy maintenance
+  - Automated network configuration changes
+
+limitations:
+  - Detects operations rather than proving malicious intent.
+  - Does not determine whether a change weakened network security.
+  - Write operations do not distinguish creation from modification.
+  - Parent NSG modifications are outside the detection scope.
+  - Delayed ingestion beyond the lookup window may be missed.
+  - Deduplication does not guarantee exactly-once alert delivery.
+  - Non-UPN actors may not populate the Account entity.
+  - Controlled test accuracy is not production-wide accuracy.
+
+artifacts:
+  canonical_query: detections/kql/DET-004.kql
+  scheduled_query: detections/kql/DET-004-Scheduled.kql
+  analytics_export: detections/analytics-rules/DET-004-Scheduled-Analytics-Rule.json
+  test_script: threat-emulation/scripts/Test-DET004.ps1
+  validation_report: 02-Documentation/DET-004-Live-Validation.md
+
+incident_investigation_status: pending

@@ -1,0 +1,67 @@
+﻿// DET-004: Azure NSG Security Rule Modification
+// MITRE ATT&CK: T1686.001 - Cloud Firewall
+// Legacy mapping: T1562.007
+// Author: Wesam Basli
+let Lookback = 30m;
+let RuleFrequency = 5m;
+AzureActivity
+| where TimeGenerated >= ago(Lookback)
+| where CategoryValue =~ "Administrative"
+| where OperationNameValue in~ (
+    "Microsoft.Network/networkSecurityGroups/securityRules/write",
+    "Microsoft.Network/networkSecurityGroups/securityRules/delete"
+)
+| where ActivityStatusValue in~ ("Success", "Succeeded")
+| extend IngestedAt = ingestion_time()
+| extend ResourcePath = coalesce(
+    _ResourceId,
+    ResourceId,
+    tostring(Properties_d.entity))
+| extend
+    NSGName = extract(@"(?i)/networksecuritygroups/([^/]+)", 1, ResourcePath),
+    RuleName = extract(@"(?i)/securityrules/([^/]+)", 1, ResourcePath),
+    OperationType = iff(
+        OperationNameValue endswith "/delete",
+        "Rule deletion",
+        "Rule creation or modification")
+| extend
+    DetectionID = "DET-004",
+    Actor = tostring(Caller),
+    ActorIP = tostring(CallerIpAddress),
+    DetectionReason = strcat("Successful NSG security rule operation: ", OperationType)
+| project
+    IngestedAt,
+    TimeGenerated,
+    DetectionID,
+    OperationNameValue,
+    OperationType,
+    ActivityStatusValue,
+    Actor,
+    ActorIP,
+    ResourceGroup,
+    ResourcePath,
+    NSGName,
+    RuleName,
+    CorrelationId,
+    EventDataId,
+    DetectionReason
+| where isnotnull(IngestedAt)
+| extend DedupKey = iff(
+    isnotempty(EventDataId),
+    tostring(EventDataId),
+    hash_sha256(strcat(
+        tostring(TimeGenerated), "|",
+        ResourcePath, "|",
+        OperationNameValue, "|",
+        Actor, "|",
+        CorrelationId)))
+| summarize arg_min(IngestedAt, *) by DedupKey
+| where IngestedAt > ago(RuleFrequency)
+| project-away DedupKey
+| extend
+    ActorUserName = extract(@"^([^@\s]+)@([^@\s]+)$", 1, Actor),
+    ActorUPNSuffix = extract(@"^([^@\s]+)@([^@\s]+)$", 2, Actor),
+    NSGResourceId = extract(@"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.network/networksecuritygroups/[^/]+)(?:/|$)", 1, ResourcePath)
+| order by TimeGenerated desc
+
+

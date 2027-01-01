@@ -1,0 +1,151 @@
+﻿// DET-005: Cloud-to-Endpoint Activity Correlation
+// Author: Wesam Basli
+// Temporal association does not establish causation.
+let Lookback = 30m;
+let RuleFrequency = 5m;
+let CorrelationWindow = 5m;
+let CloudManagement = AzureActivity
+| extend CloudIngestedAt = ingestion_time()
+| where TimeGenerated >= ago(Lookback)
+| where CategoryValue =~ "Administrative"
+| where OperationNameValue in~ (
+    "Microsoft.Compute/virtualMachines/runCommand/action",
+    "Microsoft.SerialConsole/serialPorts/connect/action")
+| where isnotempty(CorrelationId)
+| extend ResourcePath = coalesce(
+    _ResourceId,
+    ResourceId,
+    tostring(Properties_d.entity))
+| extend VMResourceId = tolower(extract(
+    @"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.compute/virtualmachines/[^/]+)(?:/|$)",
+    1, ResourcePath))
+| where isnotempty(VMResourceId)
+| extend ManagementType = iff(
+    OperationNameValue endswith "/runCommand/action",
+    "RunCommand",
+    "SerialConsole")
+| summarize
+    CloudStartIngestedAt = minif(CloudIngestedAt, ActivityStatusValue =~ "Start"),
+    CloudSuccessIngestedAt = minif(CloudIngestedAt, ActivityStatusValue in~ ("Success", "Succeeded")),
+    CloudStart = minif(TimeGenerated, ActivityStatusValue =~ "Start"),
+    CloudSuccess = minif(TimeGenerated, ActivityStatusValue in~ ("Success", "Succeeded")),
+    CloudFailure = minif(TimeGenerated, ActivityStatusValue in~ ("Failure", "Failed")),
+    CloudActor = take_anyif(tostring(Caller), ActivityStatusValue in~ ("Success", "Succeeded")),
+    CloudActorIP = take_anyif(tostring(CallerIpAddress), ActivityStatusValue in~ ("Success", "Succeeded"))
+    by VMResourceId, ManagementType, CorrelationId
+| where isnotnull(CloudStart) and isnotnull(CloudSuccess)
+| where isnull(CloudFailure) and CloudSuccess >= CloudStart
+| where isnotnull(CloudStartIngestedAt) and isnotnull(CloudSuccessIngestedAt)
+| extend CloudReadyAt = max_of(CloudStartIngestedAt, CloudSuccessIngestedAt)
+| extend CloudAnchor = iff(
+    ManagementType == "RunCommand",
+    CloudStart,
+    CloudSuccess);
+let EndpointProcesses = Event
+| extend EndpointIngestedAt = ingestion_time()
+| where TimeGenerated >= ago(Lookback)
+| where EventLog =~ "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| extend VMResourceId = tolower(extract(
+    @"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.compute/virtualmachines/[^/]+)(?:/|$)",
+    1, tostring(_ResourceId)))
+| where isnotempty(VMResourceId)
+| extend ParsedXML = parse_xml(tostring(EventData))
+| mv-apply Field = ParsedXML.DataItem.EventData.Data on (
+    summarize Fields = make_bag(
+        bag_pack(tostring(Field["@Name"]), tostring(Field["#text"])))
+)
+| extend
+    Image = tostring(Fields.Image),
+    CommandLine = tostring(Fields.CommandLine),
+    ProcessGuid = tostring(Fields.ProcessGuid),
+    ProcessId = tostring(Fields.ProcessId),
+    ParentImage = tostring(Fields.ParentImage),
+    EndpointAccount = tostring(Fields.User)
+| where Image endswith "\\powershell.exe"
+    or Image endswith "\\pwsh.exe"
+| where isnotempty(ProcessGuid)
+| extend NormalizedCommand = tolower(CommandLine)
+| extend
+    EncodedCommand = NormalizedCommand matches regex
+        @"(^|\s)-(encodedcommand|enc)(\s|:|$)",
+    PolicyBypass = NormalizedCommand matches regex
+        @"(^|\s)-executionpolicy\s+bypass(\s|$)",
+    HiddenWindow = NormalizedCommand matches regex
+        @"(^|\s)-windowstyle\s+hidden(\s|$)"
+| where EncodedCommand or (PolicyBypass and HiddenWindow)
+| project
+    VMResourceId,
+    Host = tolower(Computer),
+    ProcessTime = TimeGenerated,
+    EndpointIngestedAt,
+    ProcessGuid,
+    ProcessId,
+    Image,
+    CommandLine,
+    ParentImage,
+    EndpointAccount,
+    EncodedCommand,
+    PolicyBypass,
+    HiddenWindow
+| where isnotnull(EndpointIngestedAt)
+| summarize arg_min(EndpointIngestedAt, *) by VMResourceId, ProcessGuid;
+EndpointProcesses
+| join kind=inner CloudManagement on VMResourceId
+| where ProcessTime >= CloudAnchor
+    and ProcessTime <= CloudAnchor + CorrelationWindow
+| extend PairReadyAt = max_of(CloudReadyAt, EndpointIngestedAt)
+| summarize
+    arg_max(CloudAnchor, *),
+    FirstCorrelationReadyAt = min(PairReadyAt),
+    CandidateOperations = count()
+    by VMResourceId, ProcessGuid
+| where FirstCorrelationReadyAt > ago(RuleFrequency)
+| extend
+    DetectionID = "DET-005",
+    TimeGenerated = ProcessTime,
+    AzureVMName = extract(
+        @"/virtualmachines/([^/]+)", 1, VMResourceId),
+    CorrelationSeconds = datetime_diff(
+        "second", ProcessTime, CloudAnchor),
+    DetectionReason = strcat(
+        "Suspicious PowerShell temporally associated with ",
+        ManagementType)
+| project
+    TimeGenerated,
+    DetectionID,
+    AzureVMName,
+    VMResourceId,
+    Host,
+    ManagementType,
+    CloudActor,
+    CloudActorIP,
+    CloudStart,
+    CloudSuccess,
+    CloudAnchor,
+    CorrelationId,
+    EndpointAccount,
+    ProcessGuid,
+    ProcessId,
+    Image,
+    CommandLine,
+    ParentImage,
+    EncodedCommand,
+    PolicyBypass,
+    HiddenWindow,
+    CorrelationSeconds,
+    CloudReadyAt,
+    EndpointIngestedAt,
+    PairReadyAt,
+    FirstCorrelationReadyAt,
+    CandidateOperations,
+    DetectionReason
+| extend
+    CloudActorUserName = extract(@"^([^@\s]+)@([^@\s]+)$", 1, CloudActor),
+    CloudActorUPNSuffix = extract(@"^([^@\s]+)@([^@\s]+)$", 2, CloudActor),
+    EndpointDomain = extract(@"^([^\\]+)\\([^\\]+)$", 1, EndpointAccount),
+    EndpointUserName = extract(@"^([^\\]+)\\([^\\]+)$", 2, EndpointAccount),
+    EndpointHostName = tostring(split(Host, ".")[0])
+| order by TimeGenerated desc
+
+

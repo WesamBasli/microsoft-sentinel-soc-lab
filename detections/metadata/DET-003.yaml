@@ -1,0 +1,128 @@
+﻿id: DET-003
+title: Local Administrators Group Membership Addition
+status: deployed_validated
+version: "0.3.0"
+author: Wesam Basli
+created: "2026-12-30"
+severity: medium
+
+mitre_attack:
+  tactics:
+    - id: TA0003
+      name: Persistence
+    - id: TA0004
+      name: Privilege Escalation
+  technique:
+    id: T1098
+    name: Account Manipulation
+  subtechnique:
+    id: T1098.007
+    name: Additional Local or Domain Groups
+
+data_sources:
+  - table: SecurityEvent
+    primary_event_id: 4732
+    enrichment_event_ids: [4720]
+    supporting_event_ids: [4726, 4733]
+
+detection:
+  target_group_sid: S-1-5-32-544
+  identity_correlation_fields:
+    - Host
+    - MemberSid
+  identity_enrichment_required: false
+  query_lookback_minutes: 15
+
+analytics:
+  query_frequency_minutes: 5
+  query_lookback_minutes: 15
+  alert_threshold: 0
+  alert_threshold_operator: greater_than
+  event_grouping: alert_per_result
+  suppression_enabled: false
+  incident_creation: true
+  incident_grouping: matching_entities
+  incident_grouping_hours: 1
+  entity_mappings: 3
+  custom_details: 10
+
+validation:
+  status: passed
+  test_cases: 6
+  true_positives: 3
+  true_negatives: 3
+  false_positives: 0
+  false_negatives: 0
+  accuracy: 1.0
+  precision: 1.0
+  recall: 1.0
+  f1_score: 1.0
+  expected_events: 18
+  observed_events: 18
+  average_ingestion_delay_seconds: 43
+
+identity_enrichment:
+  status: passed
+  identities_resolved: 3
+  expected_identities: 3
+  missing_enrichment_test:
+    status: passed
+    expected_matches: 3
+    observed_matches: 3
+
+scheduled_validation:
+  status: passed
+  positive_tests: 2
+  negative_tests: 2
+  expected_matches: 2
+  observed_matches: 2
+  expected_events: 16
+  observed_events: 16
+  average_ingestion_delay_seconds: 33.5
+  post_expiration_matches: 0
+  ingestion_window_expiration: passed
+
+deployment:
+  status: deployed
+  incident_validation_status: passed
+  incident_number: 3
+  alerts_generated: 1
+  incidents_generated: 1
+  negative_alerts_observed: 0
+  entities_verified: 3
+  custom_details_verified: 10
+  expected_events: 8
+  observed_events: 8
+  average_ingestion_delay_seconds: 18
+  positive_event_record_id: 11183
+  negative_event_record_id: 11193
+  correlation_creation_record_id: 11178
+  event_to_alert_seconds: 566.785
+  ingestion_to_alert_seconds: 548.821
+  incident_investigation_status: pending
+
+test_script:
+  path: threat-emulation/scripts/Test-DET003.ps1
+  syntax_validation: passed
+  parse_errors: 0
+  sha256: "0AD497A0FE3E44A116B7472CEB4A101419503C0A9342B912870F859CF27CE44D"
+  packaged_runtime_validation: pending
+
+false_positives:
+  - Authorized administrative provisioning
+  - Approved helpdesk account changes
+  - Legitimate administrator membership maintenance
+
+limitations:
+  - Requires Windows security group management auditing
+  - Identity enrichment depends on available account creation telemetry
+  - Detection does not establish whether the change was authorized
+  - Ingestion filtering reduces duplicates but does not guarantee exactly-once delivery
+  - Controlled validation metrics are not production performance estimates
+
+artifacts:
+  canonical_query: detections/kql/DET-003.kql
+  scheduled_query: detections/kql/DET-003-Scheduled.kql
+  analytics_rule: detections/analytics-rules/DET-003-Scheduled-Analytics-Rule.json
+  validation_report: 02-Documentation/DET-003-Live-Validation.md
+  screenshot_range: "214-241"

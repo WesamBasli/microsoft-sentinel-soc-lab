@@ -1,0 +1,171 @@
+﻿let BaseTime = now();
+let Expected = datatable(
+    TestCase: string,
+    GroupSid: string,
+    MembershipEventID: int,
+    CreationKind: string,
+    MemberName: string,
+    Fresh: bool,
+    ExpectedCount: long,
+    ExpectedSource: string,
+    ExpectedName: string
+)
+[
+    "creation_before", "S-1-5-32-544", 4732, "before", "-", true, 1, "Account creation event", "created-user",
+    "member_fallback", "S-1-5-32-544", 4732, "none", "member-from-event", true, 1, "Group membership event", "member-from-event",
+    "sid_only", "S-1-5-32-544", 4732, "none", "-", true, 1, "SID only", "",
+    "creation_after", "S-1-5-32-544", 4732, "after", "member-from-event", true, 1, "Group membership event", "member-from-event",
+    "different_host", "S-1-5-32-544", 4732, "otherhost", "-", true, 1, "SID only", "",
+    "wrong_group", "S-1-5-32-545", 4732, "none", "-", true, 0, "", "",
+    "member_removal", "S-1-5-32-544", 4733, "none", "-", true, 0, "", "",
+    "old_ingestion", "S-1-5-32-544", 4732, "none", "-", false, 0, "", "",
+    "duplicate_membership", "S-1-5-32-544", 4732, "none", "-", true, 1, "SID only", ""
+];
+let MembershipEvents = Expected
+    | project
+        TimeGenerated = BaseTime - 7m,
+        Computer = TestCase,
+        EventID = MembershipEventID,
+        TargetSid = GroupSid,
+        TargetUserName = "Administrators",
+        TargetDomainName = "BUILTIN",
+        MemberSid = strcat("test-member-", TestCase),
+        MemberName,
+        SubjectDomainName = "TESTLAB",
+        SubjectUserName = "testadmin",
+        EventRecordId = strcat(TestCase, "-membership"),
+        FixtureIngestedAt = iff(
+            Fresh,
+            BaseTime - 1m,
+            BaseTime - 6m
+        );
+let CreationEvents = Expected
+    | where CreationKind != "none"
+    | project
+        TimeGenerated = iff(
+            CreationKind == "after",
+            BaseTime - 6m,
+            BaseTime - 9m
+        ),
+        Computer = iff(
+            CreationKind == "otherhost",
+            "unrelated-host",
+            TestCase
+        ),
+        EventID = toint(4720),
+        TargetSid = strcat("test-member-", TestCase),
+        TargetUserName = "created-user",
+        TargetDomainName = "TESTLAB",
+        MemberSid = "",
+        MemberName = "",
+        SubjectDomainName = "TESTLAB",
+        SubjectUserName = "testadmin",
+        EventRecordId = strcat(TestCase, "-creation"),
+        FixtureIngestedAt = BaseTime - 1m;
+let FixtureEvents = union MembershipEvents, CreationEvents,
+    (MembershipEvents
+     | where Computer == "duplicate_membership"
+     | extend FixtureIngestedAt = BaseTime - 30s);
+// DET-003: Local Administrators Group Membership Addition
+// MITRE ATT&CK: T1098.007 - Additional Local or Domain Groups
+// Author: Wesam Basli
+let Lookback = 15m;
+let RuleFrequency = 5m;
+let AccountCreations = FixtureEvents
+| where TimeGenerated >= ago(Lookback)
+| where EventID == 4720
+| where isnotempty(TargetSid)
+| project
+    Host = tolower(Computer),
+    MemberSid = TargetSid,
+    CreatedAccount = TargetUserName,
+    CreatedDomain = TargetDomainName,
+    CreationTime = TimeGenerated,
+    CreationRecordId = EventRecordId
+| summarize arg_min(CreationTime, *) by Host, MemberSid;
+let ActualMatches = (FixtureEvents
+| where TimeGenerated >= ago(Lookback)
+| where EventID == 4732
+| where TargetSid == "S-1-5-32-544"
+| extend IngestedAt = FixtureIngestedAt
+| extend Host = tolower(Computer)
+| join kind=leftouter AccountCreations on Host, MemberSid
+| extend IdentityResolved =
+    isnotempty(CreatedAccount) and CreationTime <= TimeGenerated
+| extend
+    ResolvedMemberName = case(
+        IdentityResolved, CreatedAccount,
+        isnotempty(MemberName) and MemberName != "-", MemberName,
+        ""),
+    ResolvedMemberDomain = iff(IdentityResolved, CreatedDomain, ""),
+    IdentitySource = case(
+        IdentityResolved, "Account creation event",
+        isnotempty(MemberName) and MemberName != "-", "Group membership event",
+        "SID only")
+| extend
+    DetectionID = "DET-003",
+    ActorAccount = strcat(SubjectDomainName, "\\", SubjectUserName),
+    ActorUserName = SubjectUserName,
+    ActorDomain = SubjectDomainName,
+    GroupName = TargetUserName,
+    GroupDomain = TargetDomainName,
+    GroupSid = TargetSid,
+    DetectionReason = "Member added to local Administrators group"
+| project
+    TimeGenerated,
+    IngestedAt,
+    DetectionID,
+    Host,
+    ActorAccount,
+    ActorUserName,
+    ActorDomain,
+    GroupName,
+    GroupDomain,
+    GroupSid,
+    MemberName,
+    MemberSid,
+    ResolvedMemberName,
+    ResolvedMemberDomain,
+    IdentityResolved,
+    IdentitySource,
+    CreationTime,
+    CreationRecordId,
+    EventRecordId,
+    DetectionReason
+| where isnotnull(IngestedAt)
+| summarize arg_min(IngestedAt, *) by Host, EventRecordId, TimeGenerated, MemberSid
+| where IngestedAt > ago(RuleFrequency)
+| order by TimeGenerated desc
+);
+Expected
+| project TestCase, ExpectedCount, ExpectedSource, ExpectedName
+| join kind=leftouter (
+    ActualMatches
+    | summarize
+        MatchCount = count(),
+        ActualSource = take_any(IdentitySource),
+        ActualName = take_any(ResolvedMemberName)
+        by TestCase = Host
+) on TestCase
+| extend
+    ActualCount = coalesce(MatchCount, 0),
+    ActualSource = tostring(ActualSource),
+    ActualName = tostring(ActualName)
+| extend TestResult = iff(
+    ActualCount == ExpectedCount
+    and ActualSource == ExpectedSource
+    and ActualName == ExpectedName,
+    "PASS",
+    "FAIL"
+)
+| project
+    TestCase,
+    ExpectedCount,
+    ActualCount,
+    ExpectedSource,
+    ActualSource,
+    ExpectedName,
+    ActualName,
+    TestResult
+| order by TestCase asc
+

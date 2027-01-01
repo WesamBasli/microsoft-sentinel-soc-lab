@@ -1,0 +1,117 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "workspace": {
+            "type": "String"
+        }
+    },
+    "resources": [
+        {
+            "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/ae698f3a-f324-4486-9bc8-c6db593806fb')]",
+            "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/ae698f3a-f324-4486-9bc8-c6db593806fb')]",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "kind": "Scheduled",
+            "apiVersion": "2023-12-01-preview",
+            "properties": {
+                "displayName": "DET-003 - Local Administrators Group Membership Addition",
+                "description": "Detects additions to the built-in Windows local Administrators group using Security Event ID 4732 and the well-known group SID S-1-5-32-544.\n\nCorrelates account creation events (4720) with group membership additions using security identifiers to enrich affected account identities. Detection remains functional when identity enrichment is unavailable.\n\nUses ingestion-aware filtering and event deduplication to reduce repeated detection matches.\n\nMITRE ATT&CK: T1098.007 - Additional Local or Domain Groups.\nDetection author: Wesam Basli.",
+                "severity": "Medium",
+                "enabled": true,
+                "query": "// DET-003: Local Administrators Group Membership Addition\r\n// MITRE ATT&CK: T1098.007 - Additional Local or Domain Groups\r\n// Author: Wesam Basli\r\nlet Lookback = 15m;\r\nlet RuleFrequency = 5m;\r\nlet AccountCreations = SecurityEvent\r\n| where TimeGenerated >= ago(Lookback)\r\n| where EventID == 4720\r\n| where isnotempty(TargetSid)\r\n| project\r\n    Host = tolower(Computer),\r\n    MemberSid = TargetSid,\r\n    CreatedAccount = TargetUserName,\r\n    CreatedDomain = TargetDomainName,\r\n    CreationTime = TimeGenerated,\r\n    CreationRecordId = EventRecordId\r\n| summarize arg_min(CreationTime, *) by Host, MemberSid;\r\nSecurityEvent\r\n| where TimeGenerated >= ago(Lookback)\r\n| where EventID == 4732\r\n| where TargetSid == \"S-1-5-32-544\"\r\n| extend IngestedAt = ingestion_time()\r\n| extend Host = tolower(Computer)\r\n| join kind=leftouter AccountCreations on Host, MemberSid\r\n| extend IdentityResolved =\r\n    isnotempty(CreatedAccount) and CreationTime <= TimeGenerated\r\n| extend\r\n    ResolvedMemberName = case(\r\n        IdentityResolved, CreatedAccount,\r\n        isnotempty(MemberName) and MemberName != \"-\", MemberName,\r\n        \"\"),\r\n    ResolvedMemberDomain = iff(IdentityResolved, CreatedDomain, \"\"),\r\n    IdentitySource = case(\r\n        IdentityResolved, \"Account creation event\",\r\n        isnotempty(MemberName) and MemberName != \"-\", \"Group membership event\",\r\n        \"SID only\")\r\n| extend\r\n    DetectionID = \"DET-003\",\r\n    ActorAccount = strcat(SubjectDomainName, \"\\\\\", SubjectUserName),\r\n    ActorUserName = SubjectUserName,\r\n    ActorDomain = SubjectDomainName,\r\n    GroupName = TargetUserName,\r\n    GroupDomain = TargetDomainName,\r\n    GroupSid = TargetSid,\r\n    DetectionReason = \"Member added to local Administrators group\"\r\n| project\r\n    TimeGenerated,\r\n    IngestedAt,\r\n    DetectionID,\r\n    Host,\r\n    ActorAccount,\r\n    ActorUserName,\r\n    ActorDomain,\r\n    GroupName,\r\n    GroupDomain,\r\n    GroupSid,\r\n    MemberName,\r\n    MemberSid,\r\n    ResolvedMemberName,\r\n    ResolvedMemberDomain,\r\n    IdentityResolved,\r\n    IdentitySource,\r\n    CreationTime,\r\n    CreationRecordId,\r\n    EventRecordId,\r\n    DetectionReason\r\n| where isnotnull(IngestedAt)\r\n| summarize arg_min(IngestedAt, *) by Host, EventRecordId, TimeGenerated, MemberSid\r\n| where IngestedAt > ago(RuleFrequency)\r\n| order by TimeGenerated desc\r\n",
+                "queryFrequency": "PT5M",
+                "queryPeriod": "PT15M",
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "suppressionDuration": "PT5H",
+                "suppressionEnabled": false,
+                "startTimeUtc": null,
+                "tactics": [
+                    "Persistence",
+                    "PrivilegeEscalation"
+                ],
+                "techniques": [
+                    "T1098"
+                ],
+                "subTechniques": [
+                    "T1098.007"
+                ],
+                "alertRuleTemplateName": null,
+                "incidentConfiguration": {
+                    "createIncident": true,
+                    "groupingConfiguration": {
+                        "enabled": true,
+                        "reopenClosedIncident": false,
+                        "lookbackDuration": "PT1H",
+                        "matchingMethod": "AllEntities",
+                        "groupByEntities": [],
+                        "groupByAlertDetails": [],
+                        "groupByCustomDetails": []
+                    }
+                },
+                "eventGroupingSettings": {
+                    "aggregationKind": "AlertPerResult"
+                },
+                "alertDetailsOverride": {
+                    "alertDescriptionFormat": "Account {{ActorAccount}} added a member with SID {{MemberSid}} to the local Administrators group on host {{Host}}. Review the authorization of this change and related account management events.",
+                    "alertDynamicProperties": []
+                },
+                "customDetails": {
+                    "DetectionID": "DetectionID",
+                    "DetectionReason": "DetectionReason",
+                    "GroupName": "GroupName",
+                    "GroupSid": "GroupSid",
+                    "ActorAccount": "ActorAccount",
+                    "MemberSid": "MemberSid",
+                    "ResolvedMemberName": "ResolvedMemberName",
+                    "IdentitySource": "IdentitySource",
+                    "CreationRecordId": "CreationRecordId",
+                    "EventRecordId": "EventRecordId"
+                },
+                "entityMappings": [
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Name",
+                                "columnName": "ActorUserName"
+                            },
+                            {
+                                "identifier": "NTDomain",
+                                "columnName": "ActorDomain"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Sid",
+                                "columnName": "MemberSid"
+                            },
+                            {
+                                "identifier": "Name",
+                                "columnName": "ResolvedMemberName"
+                            },
+                            {
+                                "identifier": "NTDomain",
+                                "columnName": "ResolvedMemberDomain"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "Host",
+                        "fieldMappings": [
+                            {
+                                "identifier": "HostName",
+                                "columnName": "Host"
+                            }
+                        ]
+                    }
+                ],
+                "sentinelEntitiesMappings": null,
+                "templateVersion": null
+            }
+        }
+    ]
+}

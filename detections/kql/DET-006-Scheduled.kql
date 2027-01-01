@@ -1,0 +1,21 @@
+﻿SecurityEvent
+| where TimeGenerated > ago(30m)
+| where EventID == 1102
+| extend
+    ActorUsername = tostring(column_ifexists("SubjectUserName", "")),
+    ActorDomain = tostring(column_ifexists("SubjectDomainName", "")),
+    ActorSID = tostring(column_ifexists("SubjectUserSid", ""))
+| extend
+    IngestionTime = ingestion_time(),
+    DetectionId = "DET-006"
+| project
+    TimeGenerated,
+    IngestionTime,
+    DetectionId,
+    Computer,
+    EventID,
+    Activity,
+    Account,
+    ActorUsername,
+    ActorDomain,
+    ActorSID

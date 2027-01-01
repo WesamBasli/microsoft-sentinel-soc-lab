@@ -1,0 +1,66 @@
+﻿// DET-003: Local Administrators Group Membership Addition
+// MITRE ATT&CK: T1098.007 - Additional Local or Domain Groups
+// Author: Wesam Basli
+let Lookback = 15m;
+let AccountCreations = SecurityEvent
+| where TimeGenerated >= ago(Lookback)
+| where EventID == 4720
+| where isnotempty(TargetSid)
+| project
+    Host = tolower(Computer),
+    MemberSid = TargetSid,
+    CreatedAccount = TargetUserName,
+    CreatedDomain = TargetDomainName,
+    CreationTime = TimeGenerated,
+    CreationRecordId = EventRecordId
+| summarize arg_min(CreationTime, *) by Host, MemberSid;
+SecurityEvent
+| where TimeGenerated >= ago(Lookback)
+| where EventID == 4732
+| where TargetSid == "S-1-5-32-544"
+| extend Host = tolower(Computer)
+| join kind=leftouter AccountCreations on Host, MemberSid
+| extend IdentityResolved =
+    isnotempty(CreatedAccount) and CreationTime <= TimeGenerated
+| extend
+    ResolvedMemberName = case(
+        IdentityResolved, CreatedAccount,
+        isnotempty(MemberName) and MemberName != "-", MemberName,
+        ""),
+    ResolvedMemberDomain = iff(IdentityResolved, CreatedDomain, ""),
+    IdentitySource = case(
+        IdentityResolved, "Account creation event",
+        isnotempty(MemberName) and MemberName != "-", "Group membership event",
+        "SID only")
+| extend
+    DetectionID = "DET-003",
+    ActorAccount = strcat(SubjectDomainName, "\\", SubjectUserName),
+    ActorUserName = SubjectUserName,
+    ActorDomain = SubjectDomainName,
+    GroupName = TargetUserName,
+    GroupDomain = TargetDomainName,
+    GroupSid = TargetSid,
+    DetectionReason = "Member added to local Administrators group"
+| project
+    TimeGenerated,
+    DetectionID,
+    Host,
+    ActorAccount,
+    ActorUserName,
+    ActorDomain,
+    GroupName,
+    GroupDomain,
+    GroupSid,
+    MemberName,
+    MemberSid,
+    ResolvedMemberName,
+    ResolvedMemberDomain,
+    IdentityResolved,
+    IdentitySource,
+    CreationTime,
+    CreationRecordId,
+    EventRecordId,
+    DetectionReason
+| distinct *
+| order by TimeGenerated desc
+

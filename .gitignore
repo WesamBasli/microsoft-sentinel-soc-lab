@@ -1,0 +1,47 @@
+# Terraform working directory
+.terraform/
+
+# Terraform state and backups
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# Private Terraform variable files
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Terraform execution plans
+*.tfplan
+*.tfplan.json
+*.plan
+
+# Terraform crash logs
+crash.log
+crash.*.log
+
+# Local Terraform configuration
+.terraformrc
+terraform.rc
+
+# Credentials and secrets
+.azure/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+
+# Unreviewed screenshots and configuration exports
+
+# IDE and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Private originals and local exports
+*.original.*
+*-Private-Exports/
+Private-Exports/

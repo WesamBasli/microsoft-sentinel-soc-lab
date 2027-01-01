@@ -1,0 +1,89 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String",
+      "defaultValue": "law-sentinel-lab"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-12-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/e79893a4-ef2f-4c5b-a88d-fb793a597983')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "DET-006 - Windows Security Audit Log Clearing",
+        "description": "Detects Windows Security Event ID 1102, indicating possible defense evasion through security audit log clearing.",
+        "severity": "High",
+        "enabled": true,
+        "query": "SecurityEvent\n| where TimeGenerated \u003e ago(30m)\n| where EventID == 1102\n| extend\n    ActorUsername = tostring(column_ifexists(\"SubjectUserName\", \"\")),\n    ActorDomain = tostring(column_ifexists(\"SubjectDomainName\", \"\")),\n    ActorSID = tostring(column_ifexists(\"SubjectUserSid\", \"\"))\n| extend\n    IngestionTime = ingestion_time(),\n    DetectionId = \"DET-006\"\n| project\n    TimeGenerated,\n    IngestionTime,\n    DetectionId,\n    Computer,\n    EventID,\n    Activity,\n    Account,\n    ActorUsername,\n    ActorDomain,\n    ActorSID\r\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT30M",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT5M",
+        "suppressionEnabled": false,
+        "tactics": ["DefenseEvasion"],
+        "techniques": ["T1070"],
+        "subTechniques": ["T1070.001"],
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT1H",
+            "matchingMethod": "Selected",
+            "groupByEntities": ["Host"],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "DetectionId": "DetectionId",
+          "EventID": "EventID",
+          "Endpoint": "Computer",
+          "Account": "Account",
+          "ActorUsername": "ActorUsername",
+          "ActorDomain": "ActorDomain",
+          "ActorSID": "ActorSID",
+          "Activity": "Activity",
+          "EventTime": "TimeGenerated",
+          "IngestionTime": "IngestionTime"
+        },
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "Computer"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "ActorUsername"
+              },
+              {
+                "identifier": "NTDomain",
+                "columnName": "ActorDomain"
+              },
+              {
+                "identifier": "Sid",
+                "columnName": "ActorSID"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

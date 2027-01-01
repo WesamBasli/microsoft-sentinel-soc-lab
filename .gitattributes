@@ -1,0 +1,3 @@
+# Preserve byte-level integrity of KQL detection artifacts.
+# Required for SHA-256 regression integrity verification.
+*.kql -text

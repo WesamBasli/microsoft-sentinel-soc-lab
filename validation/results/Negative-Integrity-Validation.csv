@@ -1,0 +1,5 @@
+﻿"Stage","Status","Details"
+"Integrity verification","FAIL","DET-001 regression query changed. Review test integrity."
+"Static artifact validation","SKIPPED","Previous validation stage failed"
+"Synthetic regression tests","SKIPPED","Previous validation stage failed"
+"Live production query validation","SKIPPED","Previous validation stage failed"

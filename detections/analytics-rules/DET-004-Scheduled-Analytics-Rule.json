@@ -1,0 +1,108 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "workspace": {
+            "type": "String"
+        }
+    },
+    "resources": [
+        {
+            "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/47e4c417-dd38-440d-a239-7ffbfe0426eb')]",
+            "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/47e4c417-dd38-440d-a239-7ffbfe0426eb')]",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "kind": "Scheduled",
+            "apiVersion": "2023-12-01-preview",
+            "properties": {
+                "displayName": "DET-004 - Azure NSG Security Rule Modification",
+                "description": "Detects successful creation, modification, or deletion of individual Azure Network Security Group security rules using Azure Activity administrative logs.\n\nProvides actor identity, caller IP address, affected NSG, security rule name, operation type, and correlation identifiers for investigation.\n\nExcludes parent NSG operations, resource tag modifications, failed requests, and intermediate operation states. Successful modifications require investigation to determine authorization and security impact.",
+                "severity": "Medium",
+                "enabled": true,
+                "query": "// DET-004: Azure NSG Security Rule Modification\r\n// MITRE ATT&CK: T1686.001 - Cloud Firewall\r\n// Legacy mapping: T1562.007\r\n// Author: Wesam Basli\r\nlet Lookback = 30m;\r\nlet RuleFrequency = 5m;\r\nAzureActivity\r\n| where TimeGenerated >= ago(Lookback)\r\n| where CategoryValue =~ \"Administrative\"\r\n| where OperationNameValue in~ (\r\n    \"Microsoft.Network/networkSecurityGroups/securityRules/write\",\r\n    \"Microsoft.Network/networkSecurityGroups/securityRules/delete\"\r\n)\r\n| where ActivityStatusValue in~ (\"Success\", \"Succeeded\")\r\n| extend IngestedAt = ingestion_time()\r\n| extend ResourcePath = coalesce(\r\n    _ResourceId,\r\n    ResourceId,\r\n    tostring(Properties_d.entity))\r\n| extend\r\n    NSGName = extract(@\"(?i)/networksecuritygroups/([^/]+)\", 1, ResourcePath),\r\n    RuleName = extract(@\"(?i)/securityrules/([^/]+)\", 1, ResourcePath),\r\n    OperationType = iff(\r\n        OperationNameValue endswith \"/delete\",\r\n        \"Rule deletion\",\r\n        \"Rule creation or modification\")\r\n| extend\r\n    DetectionID = \"DET-004\",\r\n    Actor = tostring(Caller),\r\n    ActorIP = tostring(CallerIpAddress),\r\n    DetectionReason = strcat(\"Successful NSG security rule operation: \", OperationType)\r\n| project\r\n    IngestedAt,\r\n    TimeGenerated,\r\n    DetectionID,\r\n    OperationNameValue,\r\n    OperationType,\r\n    ActivityStatusValue,\r\n    Actor,\r\n    ActorIP,\r\n    ResourceGroup,\r\n    ResourcePath,\r\n    NSGName,\r\n    RuleName,\r\n    CorrelationId,\r\n    EventDataId,\r\n    DetectionReason\r\n| where isnotnull(IngestedAt)\r\n| extend DedupKey = iff(\r\n    isnotempty(EventDataId),\r\n    tostring(EventDataId),\r\n    hash_sha256(strcat(\r\n        tostring(TimeGenerated), \"|\",\r\n        ResourcePath, \"|\",\r\n        OperationNameValue, \"|\",\r\n        Actor, \"|\",\r\n        CorrelationId)))\r\n| summarize arg_min(IngestedAt, *) by DedupKey\r\n| where IngestedAt > ago(RuleFrequency)\r\n| project-away DedupKey\r\n| extend\r\n    ActorUserName = extract(@\"^([^@\\s]+)@([^@\\s]+)$\", 1, Actor),\r\n    ActorUPNSuffix = extract(@\"^([^@\\s]+)@([^@\\s]+)$\", 2, Actor),\r\n    NSGResourceId = extract(@\"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\\.network/networksecuritygroups/[^/]+)(?:/|$)\", 1, ResourcePath)\r\n| order by TimeGenerated desc\r\n",
+                "queryFrequency": "PT5M",
+                "queryPeriod": "PT30M",
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "suppressionDuration": "PT5H",
+                "suppressionEnabled": false,
+                "startTimeUtc": null,
+                "tactics": [
+                    "DefenseEvasion"
+                ],
+                "techniques": [
+                    "T1562"
+                ],
+                "subTechniques": [
+                    "T1562.007"
+                ],
+                "alertRuleTemplateName": null,
+                "incidentConfiguration": {
+                    "createIncident": true,
+                    "groupingConfiguration": {
+                        "enabled": true,
+                        "reopenClosedIncident": false,
+                        "lookbackDuration": "PT1H",
+                        "matchingMethod": "AllEntities",
+                        "groupByEntities": [],
+                        "groupByAlertDetails": [],
+                        "groupByCustomDetails": []
+                    }
+                },
+                "eventGroupingSettings": {
+                    "aggregationKind": "AlertPerResult"
+                },
+                "alertDetailsOverride": {
+                    "alertDescriptionFormat": "{{OperationType}} detected for security rule {{RuleName}} in Azure network security group {{NSGName}}. Investigate the actor identity, change authorization, and potential security impact.",
+                    "alertDynamicProperties": []
+                },
+                "customDetails": {
+                    "DetectionID": "DetectionID",
+                    "DetectionReason": "DetectionReason",
+                    "OperationType": "OperationType",
+                    "OperationName": "OperationNameValue",
+                    "ActivityStatus": "ActivityStatusValue",
+                    "NSGName": "NSGName",
+                    "RuleName": "RuleName",
+                    "ResourceGroup": "ResourceGroup",
+                    "CorrelationId": "CorrelationId",
+                    "EventDataId": "EventDataId"
+                },
+                "entityMappings": [
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Name",
+                                "columnName": "ActorUserName"
+                            },
+                            {
+                                "identifier": "UPNSuffix",
+                                "columnName": "ActorUPNSuffix"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "IP",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Address",
+                                "columnName": "ActorIP"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "AzureResource",
+                        "fieldMappings": [
+                            {
+                                "identifier": "ResourceId",
+                                "columnName": "NSGResourceId"
+                            }
+                        ]
+                    }
+                ],
+                "sentinelEntitiesMappings": null,
+                "templateVersion": null
+            }
+        }
+    ]
+}

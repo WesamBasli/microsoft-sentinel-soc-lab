@@ -1,0 +1,142 @@
+{
+    "definition": {
+        "metadata": {
+            "notes": {}
+        },
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "triggers": {
+            "Microsoft_Sentinel_incident": {
+                "type": "ApiConnectionWebhook",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                        }
+                    },
+                    "body": {
+                        "callback_url": "@listCallbackUrl()"
+                    },
+                    "path": "/incident-creation"
+                },
+                "description": "Receives Microsoft Sentinel incident context for automated triage and enrichment using managed identity authentication."
+            }
+        },
+        "actions": {
+            "Compose_Incident_Context": {
+                "runAfter": {},
+                "type": "Compose",
+                "inputs": "@concat(\n    '<b>Automated SOC Triage Summary</b><br>',\n    'Incident number: ',\n    string(coalesce(triggerBody()?['object']?['properties']?['incidentNumber'], 'Unknown')),\n    '<br>Incident title: ',\n    replace(replace(replace(\n        string(coalesce(triggerBody()?['object']?['properties']?['title'], 'Unknown')),\n        '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),\n    '<br>Severity: ',\n    string(coalesce(triggerBody()?['object']?['properties']?['severity'], 'Unknown')),\n    '<br>Status at triage: ',\n    string(coalesce(triggerBody()?['object']?['properties']?['status'], 'Unknown')),\n    '<br>Associated alerts: ',\n    string(coalesce(triggerBody()?['object']?['properties']?['additionalData']?['alertsCount'], 'Unavailable')),\n    '<br>Triage timestamp (UTC): ',\n    utcNow(),\n    '<br>Action: Initial incident context collected.',\n    '<br>Analyst review required before containment or closure.'\n)"
+            },
+            "Add_comment_to_incident_(V3)": {
+                "runAfter": {
+                    "Compose_Incident_Context": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                        }
+                    },
+                    "method": "post",
+                    "body": {
+                        "incidentArmId": "@triggerBody()?['object']?['id']",
+                        "message": "<p class=\"editor-paragraph\">@{outputs('Compose_Incident_Context')}</p>"
+                    },
+                    "path": "/Incidents/Comment"
+                }
+            },
+            "Evaluate_Incident_Severity": {
+                "actions": {
+                    "Create_Priority_Investigation_Task": {
+                        "type": "ApiConnection",
+                        "inputs": {
+                            "host": {
+                                "connection": {
+                                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                }
+                            },
+                            "method": "post",
+                            "body": {
+                                "incidentArmId": "@triggerBody()?['object']?['id']",
+                                "taskTitle": "Priority SOC Investigation Required",
+                                "taskDescription": "<p class=\"editor-paragraph\">Review the incident alerts and affected entities.<br><br>1. Validate the detection against original security telemetry.<br>2. Establish an event timeline and determine affected accounts or hosts.<br>3. Correlate endpoint and cloud-control-plane activity where applicable.<br>4. Assess indicators, false positives, and potential business impact.<br>5. Document findings and recommend appropriate containment actions.<br><br>Human analyst approval is required before containment or incident closure.</p>"
+                            },
+                            "path": "/Incidents/CreateTask"
+                        }
+                    }
+                },
+                "runAfter": {
+                    "Add_comment_to_incident_(V3)": [
+                        "Succeeded"
+                    ]
+                },
+                "else": {
+                    "actions": {
+                        "Create_Standard_Investigation_Task": {
+                            "type": "ApiConnection",
+                            "inputs": {
+                                "host": {
+                                    "connection": {
+                                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                    }
+                                },
+                                "method": "post",
+                                "body": {
+                                    "incidentArmId": "@triggerBody()?['object']?['id']",
+                                    "taskTitle": "Standard SOC Investigation Required",
+                                    "taskDescription": "<p class=\"editor-paragraph\">Perform a standard security incident review.<br><br>1. Review the incident details and associated alerts.<br>2. Validate the activity against available security telemetry.<br>3. Determine whether the activity is expected or suspicious.<br>4. Record investigation findings and document the appropriate classification.<br>5. Escalate for priority investigation if additional evidence indicates increased risk.<br><br>Do not automatically dismiss or close the incident based solely on its severity.</p>"
+                                },
+                                "path": "/Incidents/CreateTask"
+                            }
+                        }
+                    }
+                },
+                "expression": {
+                    "or": [
+                        {
+                            "equals": [
+                                "@triggerBody()?['object']?['properties']?['severity']",
+                                "High"
+                            ]
+                        },
+                        {
+                            "equals": [
+                                "@triggerBody()?['object']?['properties']?['severity']",
+                                "Medium"
+                            ]
+                        }
+                    ]
+                },
+                "type": "If"
+            }
+        },
+        "outputs": {},
+        "parameters": {
+            "$connections": {
+                "type": "Object",
+                "defaultValue": {}
+            }
+        }
+    },
+    "parameters": {
+        "$connections": {
+            "type": "Object",
+            "value": {
+                "azuresentinel": {
+                    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Web/locations/westus2/managedApis/azuresentinel",
+                    "connectionId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.Web/connections/azuresentinel",
+                    "connectionName": "azuresentinel",
+                    "connectionProperties": {
+                        "authentication": {
+                            "type": "ManagedServiceIdentity"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

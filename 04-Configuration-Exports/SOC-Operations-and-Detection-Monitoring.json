@@ -1,0 +1,401 @@
+{
+    "version":  "Notebook/1.0",
+    "items":  [
+                  {
+                      "type":  1,
+                      "name":  "text - 0",
+                      "content":  {
+                                      "json":  "# SOC Operations and Detection Monitoring\r\n\r\nMicrosoft Azure \u0026 Sentinel | Cloud and Endpoint Security Operations\r\n\r\n**Workspace:** law-example"
+                                  }
+                  },
+                  {
+                      "type":  9,
+                      "name":  "parameters - 1",
+                      "content":  {
+                                      "version":  "KqlParameterItem/1.0",
+                                      "parameters":  [
+                                                         {
+                                                             "id":  "098ba832-7a13-453d-8113-fdaa90dcb7d7",
+                                                             "version":  "KqlParameterItem/1.0",
+                                                             "name":  "TimeRange",
+                                                             "label":  "Time Range",
+                                                             "type":  4,
+                                                             "description":  "Select the monitoring period for SOC visualizations.",
+                                                             "isRequired":  true,
+                                                             "multiSelect":  false,
+                                                             "isHiddenWhenLocked":  false,
+                                                             "typeSettings":  {
+                                                                                  "selectableValues":  [
+                                                                                                           {
+                                                                                                               "durationMs":  300000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  900000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  1800000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  3600000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  14400000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  43200000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  86400000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  172800000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  259200000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  604800000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  1209600000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  2419200000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  2592000000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  5184000000
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "durationMs":  7776000000
+                                                                                                           }
+                                                                                                       ],
+                                                                                  "allowCustom":  true
+                                                                              },
+                                                             "timeContextFromParameter":  null,
+                                                             "key":  "098ba832-7a13-453d-8113-fdaa90dcb7d7",
+                                                             "value":  {
+                                                                           "durationMs":  604800000
+                                                                       }
+                                                         }
+                                                     ],
+                                      "style":  "pills"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 2",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "let Stats = materialize(\r\n    SecurityIncident\r\n    | summarize arg_max(TimeGenerated, *) by IncidentNumber\r\n    | summarize\r\n        TotalIncidents = count(),\r\n        OpenIncidents = countif(Status !~ \"Closed\"),\r\n        ClosedIncidents = countif(Status =~ \"Closed\"),\r\n        AssociatedAlerts = sum(\r\n            coalesce(array_length(AlertIds), 0))\r\n);\r\nunion\r\n    (Stats\r\n        | project Metric = \"Total Incidents\",\r\n            Value = TotalIncidents, SortOrder = 1),\r\n    (Stats\r\n        | project Metric = \"Associated Alerts\",\r\n            Value = AssociatedAlerts, SortOrder = 2),\r\n    (Stats\r\n        | project Metric = \"Open Incidents\",\r\n            Value = OpenIncidents, SortOrder = 3),\r\n    (Stats\r\n        | project Metric = \"Closed Incidents\",\r\n            Value = ClosedIncidents, SortOrder = 4)\r\n| order by SortOrder asc\r\n| project Metric, Value",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "tiles",
+                                      "tileSettings":  {
+                                                           "titleContent":  {
+                                                                                "columnMatch":  "Metric",
+                                                                                "formatter":  1
+                                                                            },
+                                                           "leftContent":  {
+                                                                               "columnMatch":  "Value",
+                                                                               "formatter":  12,
+                                                                               "formatOptions":  {
+                                                                                                     "palette":  "blue"
+                                                                                                 }
+                                                                           },
+                                                           "showBorder":  true
+                                                       },
+                                      "title":  "SOC Incident Overview"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 3",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "SecurityIncident\r\n| summarize arg_max(TimeGenerated, *) by IncidentNumber\r\n| extend Detection = extract(\r\n    @\"(?i)^(TEST-DET-\\d+|DET-\\d+)\", 1, Title\r\n)\r\n| extend Detection = iff(\r\n    isempty(Detection), \"Other\", Detection\r\n)\r\n| extend AlertCount = coalesce(\r\n    array_length(AlertIds), 0\r\n)\r\n| summarize AssociatedAlerts = sum(AlertCount)\r\n    by Detection\r\n| order by AssociatedAlerts desc, Detection asc",
+                                      "size":  0,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "categoricalbar",
+                                      "title":  "Associated Alerts by Detection"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 4",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "SecurityIncident\r\n| summarize arg_max(TimeGenerated, *) by IncidentNumber\r\n| summarize IncidentCount = count() by Severity\r\n| order by IncidentCount desc",
+                                      "size":  0,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "piechart",
+                                      "title":  "Incident Severity Distribution"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 5",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "SecurityAlert\r\n| summarize arg_min(TimeGenerated, *) by SystemAlertId\r\n| make-series AlertCount = count() default = 0\r\n    on TimeGenerated\r\n    from {TimeRange:start}\r\n    to {TimeRange:end}\r\n    step {TimeRange:grain}\r\n| mv-expand\r\n    TimeGenerated to typeof(datetime),\r\n    AlertCount to typeof(long)\r\n| project TimeGenerated, AlertCount\r\n| order by TimeGenerated asc",
+                                      "size":  0,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "linechart",
+                                      "title":  "Historical Alert Activity Trend"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 6",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "SecurityEvent\r\n| where EventID in (4624, 4625)\r\n| where toint(LogonType) in (2, 3, 10)\r\n| make-series\r\n    SuccessfulLogons = countif(EventID == 4624) default = 0,\r\n    FailedLogons = countif(EventID == 4625) default = 0\r\n    on TimeGenerated\r\n    from {TimeRange:start}\r\n    to {TimeRange:end}\r\n    step {TimeRange:grain}\r\n| mv-expand\r\n    TimeGenerated to typeof(datetime),\r\n    SuccessfulLogons to typeof(long),\r\n    FailedLogons to typeof(long)\r\n| project\r\n    TimeGenerated,\r\n    SuccessfulLogons,\r\n    FailedLogons\r\n| order by TimeGenerated asc",
+                                      "size":  0,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "linechart",
+                                      "title":  "Authentication Activity - Successful vs Failed Logons"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 7",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "SecurityEvent\r\n| where EventID == 4625\r\n| where toint(LogonType) in (2, 3, 10)\r\n| extend\r\n    Host = tolower(Computer),\r\n    UserName = tolower(TargetUserName),\r\n    Domain = tolower(TargetDomainName),\r\n    LoginType = toint(LogonType),\r\n    SourceIP = tostring(IpAddress)\r\n| where isnotempty(UserName) and UserName != \"-\"\r\n| extend Account = iff(\r\n    isempty(Domain) or Domain == \"-\",\r\n    UserName,\r\n    strcat(Domain, \"\\\\\", UserName)\r\n)\r\n| summarize\r\n    FailedLogons = count(),\r\n    LoginTypes = make_set(LoginType, 5),\r\n    DistinctSourceIPs = dcountif(\r\n        SourceIP,\r\n        isnotempty(SourceIP) and SourceIP != \"-\"),\r\n    MissingSourceIPEvents = countif(\r\n        isempty(SourceIP) or SourceIP == \"-\"),\r\n    FirstFailure = min(TimeGenerated),\r\n    LastFailure = max(TimeGenerated)\r\n    by Host, Account\r\n| top 10 by FailedLogons desc\r\n| project\r\n    Account,\r\n    Host,\r\n    FailedLogons,\r\n    LoginTypes,\r\n    DistinctSourceIPs,\r\n    MissingSourceIPEvents,\r\n    FirstFailure,\r\n    LastFailure",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Top Accounts by Failed Logons",
+                                      "gridSettings":  {
+                                                           "formatters":  [
+                                                                              {
+                                                                                  "columnMatch":  "Account",
+                                                                                  "formatter":  0
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "Host",
+                                                                                  "formatter":  0
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "FailedLogons",
+                                                                                  "formatter":  3,
+                                                                                  "formatOptions":  {
+                                                                                                        "min":  0,
+                                                                                                        "palette":  "red"
+                                                                                                    }
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "LoginTypes",
+                                                                                  "formatter":  0
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "DistinctSourceIPs",
+                                                                                  "formatter":  0
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "MissingSourceIPEvents",
+                                                                                  "formatter":  0
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "FirstFailure",
+                                                                                  "formatter":  0
+                                                                              },
+                                                                              {
+                                                                                  "columnMatch":  "LastFailure",
+                                                                                  "formatter":  0
+                                                                              }
+                                                                          ]
+                                                       }
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 8",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "Event\r\n| where EventLog =~ \"Microsoft-Windows-Sysmon/Operational\"\r\n| where EventID == 1\r\n| extend ParsedXML = parse_xml(tostring(EventData))\r\n| mv-apply Field = ParsedXML.DataItem.EventData.Data on (\r\n    summarize Fields = make_bag(\r\n        bag_pack(\r\n            tostring(Field[\"@Name\"]),\r\n            tostring(Field[\"#text\"])\r\n        )\r\n    )\r\n)\r\n| extend\r\n    Host = tolower(Computer),\r\n    Image = tostring(Fields.Image),\r\n    ParentImage = tostring(Fields.ParentImage),\r\n    Cmd = tolower(tostring(Fields.CommandLine)),\r\n    ProcessGuid = tostring(Fields.ProcessGuid),\r\n    ProcessId = tostring(Fields.ProcessId),\r\n    Account = tostring(Fields.User),\r\n    IntegrityLevel = tostring(Fields.IntegrityLevel)\r\n| where Image endswith \"\\\\powershell.exe\"\r\n    or Image endswith \"\\\\pwsh.exe\"\r\n| extend\r\n    EncodedCommand = Cmd matches regex\r\n        @\"(^|\\s)-(encodedcommand|enc)(\\s|:|$)\",\r\n    PolicyBypass = Cmd matches regex\r\n        @\"(^|\\s)-executionpolicy\\s+bypass(\\s|$)\",\r\n    HiddenWindow = Cmd matches regex\r\n        @\"(^|\\s)-windowstyle\\s+hidden(\\s|$)\"\r\n| where EncodedCommand\r\n    or (PolicyBypass and HiddenWindow)\r\n| where isnotempty(ProcessGuid)\r\n| extend DetectionReason = case(\r\n    EncodedCommand and PolicyBypass and HiddenWindow,\r\n        \"Combined indicators\",\r\n    EncodedCommand,\r\n        \"Encoded command\",\r\n    \"Policy bypass and hidden window\"\r\n)\r\n| summarize\r\n    RawRecords = count(),\r\n    arg_min(TimeGenerated, *)\r\n    by Host, ProcessGuid\r\n| project\r\n    TimeGenerated,\r\n    Host,\r\n    Account,\r\n    ProcessId,\r\n    ImageName = extract(@\"([^\\\\]+)$\", 1, Image),\r\n    ParentProcess = extract(@\"([^\\\\]+)$\", 1, ParentImage),\r\n    IntegrityLevel,\r\n    DetectionReason,\r\n    EncodedCommand,\r\n    PolicyBypass,\r\n    HiddenWindow,\r\n    RawRecords\r\n| order by TimeGenerated desc\r\n| take 100",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Suspicious PowerShell Process Monitor"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 9",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "let AccountCreations =\r\n    SecurityEvent\r\n    | where EventID == 4720\r\n    | where isnotempty(TargetSid)\r\n    | project\r\n        Host = tolower(Computer),\r\n        MemberSid = TargetSid,\r\n        CreatedAccount = TargetUserName,\r\n        CreatedDomain = TargetDomainName,\r\n        CreationTime = TimeGenerated\r\n    | summarize arg_min(CreationTime, *)\r\n        by Host, MemberSid;\r\nSecurityEvent\r\n| where EventID in (4732, 4733)\r\n| where TargetSid == \"S-1-5-32-544\"\r\n| extend Host = tolower(Computer)\r\n| join kind=leftouter AccountCreations\r\n    on Host, MemberSid\r\n| extend IdentityResolved =\r\n    isnotempty(CreatedAccount)\r\n        and CreationTime \u003c= TimeGenerated\r\n| extend\r\n    Member = case(\r\n        IdentityResolved, CreatedAccount,\r\n        isnotempty(MemberName) and MemberName != \"-\",\r\n            MemberName,\r\n        MemberSid\r\n    ),\r\n    IdentitySource = case(\r\n        IdentityResolved, \"Account creation event\",\r\n        isnotempty(MemberName) and MemberName != \"-\",\r\n            \"Membership event\",\r\n        \"SID only\"\r\n    ),\r\n    Actor = strcat(\r\n        SubjectDomainName, \"\\\\\", SubjectUserName),\r\n    MembershipAction = iff(\r\n        EventID == 4732,\r\n        \"Added to Administrators\",\r\n        \"Removed from Administrators\"\r\n    )\r\n| summarize RawRecords = count(), take_any(*)\r\n    by Host, EventRecordId, TimeGenerated, EventID, MemberSid\r\n| project\r\n    TimeGenerated,\r\n    Host,\r\n    Actor,\r\n    Member,\r\n    MembershipAction,\r\n    IdentitySource,\r\n    EventID,\r\n    EventRecordId,\r\n    RawRecords\r\n| order by TimeGenerated desc\r\n| take 100",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Local Administrators Membership Monitor"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 10",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "let Stats = materialize(\r\n    SecurityEvent\r\n    | where EventID in (1100, 1102, 4719)\r\n    | summarize\r\n        AuditLogCleared = countif(EventID == 1102),\r\n        AuditPolicyChanges = countif(EventID == 4719),\r\n        LoggingServiceShutdown = countif(EventID == 1100)\r\n);\r\nunion\r\n    (Stats\r\n        | project Metric = \"Security Log Clearing\",\r\n            Value = AuditLogCleared, SortOrder = 1),\r\n    (Stats\r\n        | project Metric = \"Audit Policy Changes\",\r\n            Value = AuditPolicyChanges, SortOrder = 2),\r\n    (Stats\r\n        | project Metric = \"Logging Service Shutdown\",\r\n            Value = LoggingServiceShutdown, SortOrder = 3)\r\n| order by SortOrder asc\r\n| project Metric, Value",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "tiles",
+                                      "title":  "Windows Audit Integrity Monitor",
+                                      "tileSettings":  {
+                                                           "titleContent":  {
+                                                                                "columnMatch":  "Metric",
+                                                                                "formatter":  1
+                                                                            },
+                                                           "leftContent":  {
+                                                                               "columnMatch":  "Value",
+                                                                               "formatter":  12,
+                                                                               "formatOptions":  {
+                                                                                                     "palette":  "blue"
+                                                                                                 }
+                                                                           },
+                                                           "showBorder":  true
+                                                       }
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 11",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "AzureActivity\r\n| where CategoryValue =~ \"Administrative\"\r\n| where OperationNameValue in~ (\r\n    \"Microsoft.Network/networkSecurityGroups/securityRules/write\",\r\n    \"Microsoft.Network/networkSecurityGroups/securityRules/delete\"\r\n)\r\n| where ActivityStatusValue in~ (\"Success\", \"Succeeded\")\r\n| extend ResourcePath = coalesce(\r\n    _ResourceId,\r\n    ResourceId,\r\n    tostring(Properties_d.entity)\r\n)\r\n| extend\r\n    NSGName = extract(\r\n        @\"(?i)/networksecuritygroups/([^/]+)\", 1, ResourcePath\r\n    ),\r\n    RuleName = extract(\r\n        @\"(?i)/securityrules/([^/]+)\", 1, ResourcePath\r\n    ),\r\n    Operation = iff(\r\n        OperationNameValue endswith \"/delete\",\r\n        \"Rule deletion\",\r\n        \"Rule creation/modification\"\r\n    )\r\n| extend Actor = iff(\r\n    isempty(Caller),\r\n    \"Unknown\",\r\n    strcat(\"Actor-\", substring(hash_sha256(tolower(Caller)), 0, 12))\r\n)\r\n| extend DedupKey = iff(\r\n    isnotempty(EventDataId),\r\n    tostring(EventDataId),\r\n    tostring(hash_sha256(strcat(\r\n        TimeGenerated, ResourcePath, OperationNameValue, CorrelationId\r\n    )))\r\n)\r\n| summarize RawRecords = count(), arg_min(TimeGenerated, *) by DedupKey\r\n| project\r\n    TimeGenerated,\r\n    ResourceGroup,\r\n    NSGName,\r\n    RuleName,\r\n    Operation,\r\n    Actor,\r\n    RawRecords\r\n| order by TimeGenerated desc\r\n| take 100",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Azure NSG Security Rule Modification Monitor"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 12",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "AzureActivity\r\n| where CategoryValue =~ \"Administrative\"\r\n| where OperationNameValue contains \"runCommand\"\r\n    or OperationNameValue contains \"serialConsole\"\r\n| extend ResourcePath = coalesce(\r\n    _ResourceId,\r\n    ResourceId,\r\n    tostring(Properties_d.entity)\r\n)\r\n| extend VMName = extract(\r\n    @\"(?i)/virtualmachines/([^/]+)\", 1, ResourcePath\r\n)\r\n| extend Operation = case(\r\n    OperationNameValue contains \"runCommand\", \"Run Command\",\r\n    OperationNameValue contains \"serialConsole\", \"Serial Console\",\r\n    \"Other\"\r\n)\r\n| extend Actor = iff(\r\n    isempty(Caller),\r\n    \"Unknown\",\r\n    strcat(\"Actor-\", substring(hash_sha256(tolower(Caller)), 0, 12))\r\n)\r\n| extend OperationKey = iff(\r\n    isnotempty(CorrelationId),\r\n    tostring(CorrelationId),\r\n    tostring(EventDataId)\r\n)\r\n| summarize\r\n    FirstActivity = min(TimeGenerated),\r\n    LastActivity = max(TimeGenerated),\r\n    Statuses = make_set(ActivityStatusValue, 10),\r\n    RawRecords = count()\r\n    by OperationKey, VMName, Operation, Actor\r\n| extend DurationSeconds = round(\r\n    (LastActivity - FirstActivity) / 1s, 3\r\n)\r\n| project\r\n    FirstActivity,\r\n    LastActivity,\r\n    VMName,\r\n    Operation,\r\n    Actor,\r\n    Statuses,\r\n    DurationSeconds,\r\n    RawRecords\r\n| order by FirstActivity desc\r\n| take 100",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Azure VM Management Activity Monitor"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 13",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "let CloudOperations =\r\n    AzureActivity\r\n    | where CategoryValue =~ \"Administrative\"\r\n    | where ActivityStatusValue in~ (\"Success\", \"Succeeded\")\r\n    | where OperationNameValue contains \"runCommand\"\r\n        or OperationNameValue contains \"serialConsole\"\r\n    | extend ResourcePath = tolower(coalesce(\r\n        _ResourceId,\r\n        ResourceId,\r\n        tostring(Properties_d.entity)\r\n    ))\r\n    | extend VMResourceId = extract(\r\n        @\"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft.compute/virtualmachines/[^/]+)\",\r\n        1, ResourcePath\r\n    )\r\n    | where isnotempty(VMResourceId)\r\n    | extend\r\n        CloudTime = TimeGenerated,\r\n        CloudOperation = iff(\r\n            OperationNameValue contains \"runCommand\",\r\n            \"Run Command\",\r\n            \"Serial Console\"\r\n        ),\r\n        CloudOperationId = coalesce(\r\n            tostring(CorrelationId),\r\n            tostring(EventDataId)\r\n        )\r\n    | summarize arg_min(CloudTime, *)\r\n        by VMResourceId, CloudOperationId, CloudOperation\r\n    | project\r\n        VMResourceId,\r\n        CloudTime,\r\n        CloudOperation,\r\n        CloudOperationId;\r\nlet EndpointProcesses =\r\n    Event\r\n    | where EventLog =~ \"Microsoft-Windows-Sysmon/Operational\"\r\n    | where EventID == 1\r\n    | extend ParsedXML = parse_xml(tostring(EventData))\r\n    | mv-apply Field = ParsedXML.DataItem.EventData.Data on (\r\n        summarize Fields = make_bag(\r\n            bag_pack(\r\n                tostring(Field[\"@Name\"]),\r\n                tostring(Field[\"#text\"])\r\n            )\r\n        )\r\n    )\r\n    | extend\r\n        VMResourceId = tolower(_ResourceId),\r\n        Host = tolower(Computer),\r\n        Image = tostring(Fields.Image),\r\n        Cmd = tolower(tostring(Fields.CommandLine)),\r\n        ProcessGuid = tostring(Fields.ProcessGuid),\r\n        ProcessId = tostring(Fields.ProcessId),\r\n        Account = tostring(Fields.User),\r\n        ProcessTime = TimeGenerated\r\n    | where Image endswith \"\\\\powershell.exe\"\r\n        or Image endswith \"\\\\pwsh.exe\"\r\n    | extend\r\n        EncodedCommand = Cmd matches regex\r\n            @\"(^|\\s)-(encodedcommand|enc)(\\s|:|$)\",\r\n        PolicyBypass = Cmd matches regex\r\n            @\"(^|\\s)-executionpolicy\\s+bypass(\\s|$)\",\r\n        HiddenWindow = Cmd matches regex\r\n            @\"(^|\\s)-windowstyle\\s+hidden(\\s|$)\"\r\n    | where EncodedCommand or (PolicyBypass and HiddenWindow)\r\n    | where isnotempty(ProcessGuid)\r\n        and isnotempty(VMResourceId)\r\n    | extend DetectionReason = case(\r\n        EncodedCommand and PolicyBypass and HiddenWindow,\r\n        \"Combined indicators\",\r\n        EncodedCommand, \"Encoded command\",\r\n        \"Policy bypass and hidden window\"\r\n    )\r\n    | summarize arg_min(ProcessTime, *)\r\n        by VMResourceId, ProcessGuid\r\n    | project\r\n        VMResourceId,\r\n        ProcessGuid,\r\n        ProcessTime,\r\n        Host,\r\n        Account,\r\n        ProcessId,\r\n        DetectionReason;\r\nCloudOperations\r\n| join kind=inner EndpointProcesses on VMResourceId\r\n| where ProcessTime between (CloudTime .. CloudTime + 5m)\r\n| summarize\r\n    CandidateOperations = count(),\r\n    arg_max(CloudTime, *)\r\n    by VMResourceId, ProcessGuid\r\n| extend CorrelationSeconds = round(\r\n    (ProcessTime - CloudTime) / 1s, 3\r\n)\r\n| project\r\n    CloudTime,\r\n    ProcessTime,\r\n    Host,\r\n    CloudOperation,\r\n    Account,\r\n    ProcessId,\r\n    DetectionReason,\r\n    CorrelationSeconds,\r\n    CandidateOperations\r\n| order by ProcessTime desc\r\n| take 100",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Cloud-to-Endpoint Correlation Monitor"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 14",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "union\r\n(\r\n    SecurityEvent\r\n    | extend\r\n        Source = \"Windows Security Events\",\r\n        IngestedAt = ingestion_time()\r\n    | project Source, TimeGenerated, IngestedAt\r\n),\r\n(\r\n    Event\r\n    | where EventLog =~ \"Microsoft-Windows-Sysmon/Operational\"\r\n    | extend\r\n        Source = \"Sysmon Endpoint Telemetry\",\r\n        IngestedAt = ingestion_time()\r\n    | project Source, TimeGenerated, IngestedAt\r\n),\r\n(\r\n    AzureActivity\r\n    | extend\r\n        Source = \"Azure Activity Logs\",\r\n        IngestedAt = ingestion_time()\r\n    | project Source, TimeGenerated, IngestedAt\r\n)\r\n| extend IngestionDelaySeconds = \r\n    (IngestedAt - TimeGenerated) / 1s\r\n| summarize\r\n    TotalEvents = count(),\r\n    FirstEvent = min(TimeGenerated),\r\n    LastEvent = max(TimeGenerated),\r\n    LastIngestion = max(IngestedAt),\r\n    MeasuredEvents = countif(\r\n        isnotnull(IngestionDelaySeconds)\r\n        and IngestionDelaySeconds \u003e= 0\r\n    ),\r\n    MedianDelaySeconds = percentile(\r\n        iff(IngestionDelaySeconds \u003e= 0,\r\n            IngestionDelaySeconds, real(null)), 50\r\n    ),\r\n    P95DelaySeconds = percentile(\r\n        iff(IngestionDelaySeconds \u003e= 0,\r\n            IngestionDelaySeconds, real(null)), 95\r\n    )\r\n    by Source\r\n| extend\r\n    MedianDelaySeconds = round(MedianDelaySeconds, 2),\r\n    P95DelaySeconds = round(P95DelaySeconds, 2)\r\n| project\r\n    Source,\r\n    TotalEvents,\r\n    MeasuredEvents,\r\n    FirstEvent,\r\n    LastEvent,\r\n    LastIngestion,\r\n    MedianDelaySeconds,\r\n    P95DelaySeconds\r\n| order by Source asc",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Telemetry Ingestion Health"
+                                  }
+                  },
+                  {
+                      "type":  3,
+                      "name":  "query - 15",
+                      "content":  {
+                                      "version":  "KqlItem/1.0",
+                                      "query":  "let DetectionInventory = datatable(\r\n    Detection:string,\r\n    DetectionCategory:string,\r\n    RuleType:string\r\n)\r\n[\r\n    \"DET-001\", \"Authentication Correlation\", \"Permanent\",\r\n    \"DET-002\", \"Suspicious PowerShell\", \"Permanent\",\r\n    \"DET-003\", \"Privileged Group Membership\", \"Permanent\",\r\n    \"DET-004\", \"Azure NSG Modifications\", \"Permanent\",\r\n    \"DET-005\", \"Cross-Source Correlation\", \"Permanent\",\r\n    \"DET-006\", \"Windows Security Log Clearing\", \"Permanent\",\r\n    \"TEST-DET-006\", \"Synthetic Validation\", \"Temporary Test\"\r\n];\r\nlet ObservedActivity =\r\n    SecurityIncident\r\n    | summarize arg_max(TimeGenerated, *) by IncidentNumber\r\n    | extend Detection = toupper(extract(\r\n        @\"(?i)^(TEST-DET-\\d+|DET-\\d+)\", 1, Title\r\n    ))\r\n    | where isnotempty(Detection)\r\n    | summarize\r\n        ObservedIncidents = count(),\r\n        AssociatedAlerts = sum(\r\n            coalesce(array_length(AlertIds), 0)\r\n        ),\r\n        OpenIncidents = countif(Status !~ \"Closed\"),\r\n        ClosedIncidents = countif(Status =~ \"Closed\"),\r\n        LatestIncident = max(CreatedTime)\r\n        by Detection;\r\nDetectionInventory\r\n| join kind=leftouter ObservedActivity on Detection\r\n| project\r\n    Detection,\r\n    DetectionCategory,\r\n    RuleType,\r\n    ObservedIncidents = coalesce(ObservedIncidents, 0),\r\n    AssociatedAlerts = coalesce(AssociatedAlerts, 0),\r\n    OpenIncidents = coalesce(OpenIncidents, 0),\r\n    ClosedIncidents = coalesce(ClosedIncidents, 0),\r\n    LatestIncident\r\n| order by Detection asc",
+                                      "size":  3,
+                                      "queryType":  0,
+                                      "resourceType":  "microsoft.operationalinsights/workspaces",
+                                      "crossComponentResources":  [
+                                                                      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                                                                  ],
+                                      "timeContextFromParameter":  "TimeRange",
+                                      "visualization":  "table",
+                                      "title":  "Detection Coverage and Activity Monitor"
+                                  }
+                  }
+              ],
+    "layout":  {
+                   "type":  "flow"
+               },
+    "fallbackResourceIds":  [
+                                "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.OperationalInsights/workspaces/law-example"
+                            ],
+    "$schema":  "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

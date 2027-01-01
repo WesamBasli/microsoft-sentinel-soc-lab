@@ -1,0 +1,195 @@
+﻿id: DET-005
+title: Cloud-to-Endpoint Activity Correlation
+status: deployed_validated
+version: "0.3.0"
+author: Wesam Basli
+created: 2026-12-30
+severity: medium
+
+description: >
+  Correlates successful Azure VM management operations
+  with suspicious PowerShell execution on the same
+  Azure VM within a five-minute correlation window.
+
+mitre_attack:
+  tactic: Execution
+  technique: T1059
+  subtechnique: T1059.001
+  subtechnique_name: PowerShell
+
+data_sources:
+  - table: AzureActivity
+    category: Administrative
+  - table: Event
+    channel: Microsoft-Windows-Sysmon/Operational
+    event_id: 1
+
+supporting_telemetry:
+  - table: SecurityEvent
+    event_id: 4688
+    purpose: Resource identity validation
+
+correlation:
+  resource_key: Normalized full Azure VM resource ID
+  cloud_operation_key: CorrelationId
+  endpoint_process_key: ProcessGuid
+  correlation_window_minutes: 5
+  management_operations:
+    - RunCommand
+    - SerialConsole
+  anchors:
+    RunCommand: Operation start
+    SerialConsole: Successful connection
+  require_successful_completion: true
+  exclude_failed_operations: true
+  candidate_selection: Nearest preceding eligible operation
+  suspicious_process_conditions:
+    - Encoded PowerShell command
+    - Execution policy bypass combined with hidden window
+  causal_attribution: Not established by temporal correlation
+
+ingestion_handling:
+  cloud_readiness: Later ingestion time of Start and Success records
+  endpoint_readiness: Earliest observed process ingestion time
+  pair_readiness: Later of cloud and endpoint readiness
+  first_correlation_readiness: Earliest eligible pair readiness
+  duplicate_reduction: First correlation readiness filtering
+
+analytics_rule:
+  type: Scheduled
+  enabled: true
+  query_frequency_minutes: 5
+  query_lookback_minutes: 30
+  alert_threshold: 0
+  alert_threshold_operator: GreaterThan
+  event_grouping: AlertPerResult
+  suppression_enabled: false
+  incident_creation: true
+  incident_grouping_enabled: true
+  incident_grouping_window_minutes: 60
+  incident_grouping_method: MatchingAllEntities
+  reopen_closed_incidents: false
+  entity_mappings:
+    - entity: Account
+      role: Cloud actor
+      identifiers:
+        Name: CloudActorUserName
+        UPNSuffix: CloudActorUPNSuffix
+    - entity: IP
+      identifiers:
+        Address: CloudActorIP
+    - entity: AzureResource
+      identifiers:
+        ResourceId: VMResourceId
+    - entity: Account
+      role: Endpoint execution account
+      identifiers:
+        Name: EndpointUserName
+        NTDomain: EndpointDomain
+    - entity: Host
+      identifiers:
+        HostName: EndpointHostName
+  custom_details_count: 15
+
+validation:
+  resource_identity:
+    status: passed
+    sources_matched: 4
+    observed_records: 1382
+    shared_resource_ids: 1
+
+  cloud_lifecycle:
+    status: passed
+    run_command_groups: 30
+    run_command_successful: 25
+    run_command_failed: 5
+    serial_console_groups: 8
+    serial_console_successful: 8
+
+  canonical:
+    status: passed
+    positive_tests: 3
+    negative_tests: 3
+    true_positives: 3
+    true_negatives: 3
+    false_positives: 0
+    false_negatives: 0
+    controlled_accuracy_percent: 100
+    test_granularity: Process-level tests
+    test_cases:
+      P01: Recent connection and encoded command
+      P02: Recent connection and bypass plus hidden window
+      P03: Recent connection and all three indicators
+      N01: Recent connection and normal PowerShell
+      N02: Recent connection and policy bypass only
+      N03: Encoded command outside correlation window
+    positive_correlation_seconds:
+      - 37
+      - 81
+      - 82
+
+  scheduled:
+    status: passed
+    first_historical_window_matches: 3
+    second_historical_window_matches: 0
+    multiple_cloud_candidates_verified: true
+    first_eligibility_preserved: true
+    entity_enrichment_checks_passed: 15
+    entity_enrichment_checks_total: 15
+
+  branch_coverage:
+    serial_console: live_validated
+    run_command: live_validation_pending
+
+  end_to_end:
+    status: passed
+    positive_tests: 1
+    negative_tests: 1
+    alerts_generated: 1
+    incidents_generated: 1
+    negative_alerts_observed: 0
+    incident_number: 6
+    entities_verified: 5
+    custom_details_verified: 15
+    positive_process_id: 4716
+    negative_process_id: 3636
+    cloud_anchor_utc: "2026-12-31T00:02:25.056Z"
+    process_time_utc: "2026-12-31T00:02:39.733Z"
+    endpoint_ingestion_utc: "2026-12-31T00:03:31.596Z"
+    correlation_ready_utc: "2026-12-31T00:10:23.118Z"
+    alert_time_utc: "2026-12-31T00:15:03.506Z"
+    cloud_endpoint_arrival_gap_seconds: 411.522
+    process_to_ready_seconds: 463.385
+    ready_to_alert_seconds: 280.388
+    total_detection_latency_seconds: 743.773
+    correlation_seconds: 14
+
+  test_script:
+    syntax_validation: passed
+    parse_errors: 0
+    packaged_runtime_validation: pending_phase_9
+
+false_positives:
+  - Authorized remote administration
+  - Legitimate encoded PowerShell automation
+  - Administrative troubleshooting
+  - Unrelated suspicious processes on the same VM within the window
+
+limitations:
+  - Temporal and resource association does not prove causation.
+  - Cloud and endpoint accounts may represent different individuals.
+  - Process flags do not independently establish malicious intent.
+  - Run Command branch requires additional live testing.
+  - Events delayed beyond the lookup period may be missed.
+  - Sliding lookback and reingestion may produce duplicate results.
+  - Non-UPN or other account formats may not populate account entities.
+  - Controlled process-level accuracy is not production-wide accuracy.
+
+artifacts:
+  canonical_query: detections/kql/DET-005.kql
+  scheduled_query: detections/kql/DET-005-Scheduled.kql
+  analytics_export: detections/analytics-rules/DET-005-Scheduled-Analytics-Rule.json
+  test_script: threat-emulation/scripts/Test-DET005.ps1
+  validation_report: 02-Documentation/DET-005-Live-Validation.md
+
+incident_investigation_status: pending

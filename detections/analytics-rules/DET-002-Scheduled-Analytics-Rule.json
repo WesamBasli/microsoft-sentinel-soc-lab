@@ -1,0 +1,99 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "workspace": {
+            "type": "String"
+        }
+    },
+    "resources": [
+        {
+            "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/4e8910d3-5481-4e5a-8615-746bbfa3fd24')]",
+            "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/4e8910d3-5481-4e5a-8615-746bbfa3fd24')]",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "kind": "Scheduled",
+            "apiVersion": "2023-12-01-preview",
+            "properties": {
+                "displayName": "DET-002 - Suspicious PowerShell Execution",
+                "description": "Detects PowerShell process execution containing an encoded command, or an execution policy override combined with a hidden window, using Sysmon process creation telemetry.\n\nUses ingestion-aware filtering and process GUID deduplication to reduce repeated detection matches.\n\nMITRE ATT&CK: T1059.001 - PowerShell.\nDetection author: Wesam Basli.",
+                "severity": "Medium",
+                "enabled": true,
+                "query": "// DET-002: Suspicious PowerShell Execution\r\n// MITRE ATT&CK: T1059.001 - PowerShell\r\n// Author: Wesam Basli\r\nlet Lookback = 15m;\r\nlet RuleFrequency = 5m;\r\nEvent\r\n| where TimeGenerated >= ago(Lookback)\r\n| where EventLog =~ \"Microsoft-Windows-Sysmon/Operational\"\r\n| where EventID == 1\r\n| extend IngestedAt = ingestion_time(), ParsedXML = parse_xml(tostring(EventData))\r\n| mv-apply Field = ParsedXML.DataItem.EventData.Data on (\r\n    summarize Fields = make_bag(\r\n        bag_pack(\r\n            tostring(Field[\"@Name\"]),\r\n            tostring(Field[\"#text\"])\r\n        )\r\n    )\r\n)\r\n| extend\r\n    Host = tolower(Computer),\r\n    Image = tostring(Fields.Image),\r\n    CommandLine = tostring(Fields.CommandLine),\r\n    ParentImage = tostring(Fields.ParentImage),\r\n    ProcessGuid = tostring(Fields.ProcessGuid),\r\n    ProcessId = tostring(Fields.ProcessId),\r\n    Account = tostring(Fields.User),\r\n    Hashes = tostring(Fields.Hashes)\r\n| where Image endswith \"\\\\powershell.exe\"\r\n    or Image endswith \"\\\\pwsh.exe\"\r\n| extend Cmd = tolower(CommandLine)\r\n| extend\r\n    EncodedCommand = Cmd matches regex\r\n        @\"(^|\\s)-(encodedcommand|enc)(\\s|:|$)\",\r\n    ExecutionPolicyBypass = Cmd matches regex\r\n        @\"(^|\\s)-executionpolicy\\s+bypass(\\s|$)\",\r\n    HiddenWindow = Cmd matches regex\r\n        @\"(^|\\s)-windowstyle\\s+hidden(\\s|$)\",\r\n    NoProfile = Cmd matches regex\r\n        @\"(^|\\s)-noprofile(\\s|$)\",\r\n    NonInteractive = Cmd matches regex\r\n        @\"(^|\\s)-noninteractive(\\s|$)\"\r\n| where EncodedCommand\r\n    or (ExecutionPolicyBypass and HiddenWindow)\r\n| extend\r\n    DetectionID = \"DET-002\",\r\n    DetectionReason = case(\r\n        EncodedCommand and ExecutionPolicyBypass and HiddenWindow,\r\n            \"Encoded command and concealed policy override\",\r\n        EncodedCommand,\r\n            \"Encoded PowerShell command\",\r\n        \"Execution policy override with hidden window\")\r\n| extend AccountParts = split(Account, \"\\\\\")\r\n| extend\r\n    UserName = iff(array_length(AccountParts) >= 2,\r\n        tostring(AccountParts[1]), Account),\r\n    Domain = iff(array_length(AccountParts) >= 2,\r\n        tostring(AccountParts[0]), \"\")\r\n| project\r\n    TimeGenerated, IngestedAt, DetectionID, Host, Account, UserName, Domain,\r\n    Image, CommandLine, ParentImage,\r\n    ProcessGuid, ProcessId, Hashes,\r\n    EncodedCommand, ExecutionPolicyBypass,\r\n    HiddenWindow, NoProfile, NonInteractive,\r\n    DetectionReason\r\n| where isnotempty(ProcessGuid) and isnotnull(IngestedAt)\r\n| summarize arg_min(IngestedAt, *) by Host, ProcessGuid\r\n| where IngestedAt > ago(RuleFrequency)\r\n| order by TimeGenerated desc\r\n",
+                "queryFrequency": "PT5M",
+                "queryPeriod": "PT15M",
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "suppressionDuration": "PT5H",
+                "suppressionEnabled": false,
+                "startTimeUtc": null,
+                "tactics": [
+                    "Execution"
+                ],
+                "techniques": [
+                    "T1059"
+                ],
+                "subTechniques": [
+                    "T1059.001"
+                ],
+                "alertRuleTemplateName": null,
+                "incidentConfiguration": {
+                    "createIncident": true,
+                    "groupingConfiguration": {
+                        "enabled": true,
+                        "reopenClosedIncident": false,
+                        "lookbackDuration": "PT1H",
+                        "matchingMethod": "AllEntities",
+                        "groupByEntities": [],
+                        "groupByAlertDetails": [],
+                        "groupByCustomDetails": []
+                    }
+                },
+                "eventGroupingSettings": {
+                    "aggregationKind": "AlertPerResult"
+                },
+                "alertDetailsOverride": {
+                    "alertDescriptionFormat": "Suspicious PowerShell execution was detected for account {{Account}} on host {{Host}}. Detection reason: {{DetectionReason}}. Review the process lineage and related endpoint telemetry.",
+                    "alertDynamicProperties": []
+                },
+                "customDetails": {
+                    "DetectionID": "DetectionID",
+                    "DetectionReason": "DetectionReason",
+                    "ProcessGuid": "ProcessGuid",
+                    "ProcessId": "ProcessId",
+                    "Image": "Image",
+                    "ParentImage": "ParentImage",
+                    "Hashes": "Hashes",
+                    "EncodedCommand": "EncodedCommand",
+                    "PolicyBypass": "ExecutionPolicyBypass",
+                    "HiddenWindow": "HiddenWindow"
+                },
+                "entityMappings": [
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Name",
+                                "columnName": "UserName"
+                            },
+                            {
+                                "identifier": "NTDomain",
+                                "columnName": "Domain"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "Host",
+                        "fieldMappings": [
+                            {
+                                "identifier": "HostName",
+                                "columnName": "Host"
+                            }
+                        ]
+                    }
+                ],
+                "sentinelEntitiesMappings": null,
+                "templateVersion": null
+            }
+        }
+    ]
+}

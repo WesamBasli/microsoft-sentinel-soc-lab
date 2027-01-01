@@ -1,0 +1,135 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "workspace": {
+            "type": "String"
+        }
+    },
+    "resources": [
+        {
+            "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/e76a5f91-b8fa-4769-832c-f627d1cb9cd1')]",
+            "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/e76a5f91-b8fa-4769-832c-f627d1cb9cd1')]",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "kind": "Scheduled",
+            "apiVersion": "2023-12-01-preview",
+            "properties": {
+                "displayName": "DET-005 - Cloud-to-Endpoint Activity Correlation",
+                "description": "Correlates successful Azure VM management operations with suspicious PowerShell process creation on the same Azure VM within a five-minute correlation window.\n\nCombines Azure Activity and Sysmon telemetry using normalized Azure resource identifiers, cloud operation lifecycle correlation, and delayed-ingestion-aware processing.\n\nPreserves both cloud and endpoint identities and reduces duplicate correlation results. Temporal association does not independently establish causation or malicious intent.",
+                "severity": "Medium",
+                "enabled": true,
+                "query": "// DET-005: Cloud-to-Endpoint Activity Correlation\r\n// Author: Wesam Basli\r\n// Temporal association does not establish causation.\r\nlet Lookback = 30m;\r\nlet RuleFrequency = 5m;\r\nlet CorrelationWindow = 5m;\r\nlet CloudManagement = AzureActivity\r\n| extend CloudIngestedAt = ingestion_time()\r\n| where TimeGenerated >= ago(Lookback)\r\n| where CategoryValue =~ \"Administrative\"\r\n| where OperationNameValue in~ (\r\n    \"Microsoft.Compute/virtualMachines/runCommand/action\",\r\n    \"Microsoft.SerialConsole/serialPorts/connect/action\")\r\n| where isnotempty(CorrelationId)\r\n| extend ResourcePath = coalesce(\r\n    _ResourceId,\r\n    ResourceId,\r\n    tostring(Properties_d.entity))\r\n| extend VMResourceId = tolower(extract(\r\n    @\"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\\.compute/virtualmachines/[^/]+)(?:/|$)\",\r\n    1, ResourcePath))\r\n| where isnotempty(VMResourceId)\r\n| extend ManagementType = iff(\r\n    OperationNameValue endswith \"/runCommand/action\",\r\n    \"RunCommand\",\r\n    \"SerialConsole\")\r\n| summarize\r\n    CloudStartIngestedAt = minif(CloudIngestedAt, ActivityStatusValue =~ \"Start\"),\r\n    CloudSuccessIngestedAt = minif(CloudIngestedAt, ActivityStatusValue in~ (\"Success\", \"Succeeded\")),\r\n    CloudStart = minif(TimeGenerated, ActivityStatusValue =~ \"Start\"),\r\n    CloudSuccess = minif(TimeGenerated, ActivityStatusValue in~ (\"Success\", \"Succeeded\")),\r\n    CloudFailure = minif(TimeGenerated, ActivityStatusValue in~ (\"Failure\", \"Failed\")),\r\n    CloudActor = take_anyif(tostring(Caller), ActivityStatusValue in~ (\"Success\", \"Succeeded\")),\r\n    CloudActorIP = take_anyif(tostring(CallerIpAddress), ActivityStatusValue in~ (\"Success\", \"Succeeded\"))\r\n    by VMResourceId, ManagementType, CorrelationId\r\n| where isnotnull(CloudStart) and isnotnull(CloudSuccess)\r\n| where isnull(CloudFailure) and CloudSuccess >= CloudStart\r\n| where isnotnull(CloudStartIngestedAt) and isnotnull(CloudSuccessIngestedAt)\r\n| extend CloudReadyAt = max_of(CloudStartIngestedAt, CloudSuccessIngestedAt)\r\n| extend CloudAnchor = iff(\r\n    ManagementType == \"RunCommand\",\r\n    CloudStart,\r\n    CloudSuccess);\r\nlet EndpointProcesses = Event\r\n| extend EndpointIngestedAt = ingestion_time()\r\n| where TimeGenerated >= ago(Lookback)\r\n| where EventLog =~ \"Microsoft-Windows-Sysmon/Operational\"\r\n| where EventID == 1\r\n| extend VMResourceId = tolower(extract(\r\n    @\"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\\.compute/virtualmachines/[^/]+)(?:/|$)\",\r\n    1, tostring(_ResourceId)))\r\n| where isnotempty(VMResourceId)\r\n| extend ParsedXML = parse_xml(tostring(EventData))\r\n| mv-apply Field = ParsedXML.DataItem.EventData.Data on (\r\n    summarize Fields = make_bag(\r\n        bag_pack(tostring(Field[\"@Name\"]), tostring(Field[\"#text\"])))\r\n)\r\n| extend\r\n    Image = tostring(Fields.Image),\r\n    CommandLine = tostring(Fields.CommandLine),\r\n    ProcessGuid = tostring(Fields.ProcessGuid),\r\n    ProcessId = tostring(Fields.ProcessId),\r\n    ParentImage = tostring(Fields.ParentImage),\r\n    EndpointAccount = tostring(Fields.User)\r\n| where Image endswith \"\\\\powershell.exe\"\r\n    or Image endswith \"\\\\pwsh.exe\"\r\n| where isnotempty(ProcessGuid)\r\n| extend NormalizedCommand = tolower(CommandLine)\r\n| extend\r\n    EncodedCommand = NormalizedCommand matches regex\r\n        @\"(^|\\s)-(encodedcommand|enc)(\\s|:|$)\",\r\n    PolicyBypass = NormalizedCommand matches regex\r\n        @\"(^|\\s)-executionpolicy\\s+bypass(\\s|$)\",\r\n    HiddenWindow = NormalizedCommand matches regex\r\n        @\"(^|\\s)-windowstyle\\s+hidden(\\s|$)\"\r\n| where EncodedCommand or (PolicyBypass and HiddenWindow)\r\n| project\r\n    VMResourceId,\r\n    Host = tolower(Computer),\r\n    ProcessTime = TimeGenerated,\r\n    EndpointIngestedAt,\r\n    ProcessGuid,\r\n    ProcessId,\r\n    Image,\r\n    CommandLine,\r\n    ParentImage,\r\n    EndpointAccount,\r\n    EncodedCommand,\r\n    PolicyBypass,\r\n    HiddenWindow\r\n| where isnotnull(EndpointIngestedAt)\r\n| summarize arg_min(EndpointIngestedAt, *) by VMResourceId, ProcessGuid;\r\nEndpointProcesses\r\n| join kind=inner CloudManagement on VMResourceId\r\n| where ProcessTime >= CloudAnchor\r\n    and ProcessTime <= CloudAnchor + CorrelationWindow\r\n| extend PairReadyAt = max_of(CloudReadyAt, EndpointIngestedAt)\r\n| summarize\r\n    arg_max(CloudAnchor, *),\r\n    FirstCorrelationReadyAt = min(PairReadyAt),\r\n    CandidateOperations = count()\r\n    by VMResourceId, ProcessGuid\r\n| where FirstCorrelationReadyAt > ago(RuleFrequency)\r\n| extend\r\n    DetectionID = \"DET-005\",\r\n    TimeGenerated = ProcessTime,\r\n    AzureVMName = extract(\r\n        @\"/virtualmachines/([^/]+)\", 1, VMResourceId),\r\n    CorrelationSeconds = datetime_diff(\r\n        \"second\", ProcessTime, CloudAnchor),\r\n    DetectionReason = strcat(\r\n        \"Suspicious PowerShell temporally associated with \",\r\n        ManagementType)\r\n| project\r\n    TimeGenerated,\r\n    DetectionID,\r\n    AzureVMName,\r\n    VMResourceId,\r\n    Host,\r\n    ManagementType,\r\n    CloudActor,\r\n    CloudActorIP,\r\n    CloudStart,\r\n    CloudSuccess,\r\n    CloudAnchor,\r\n    CorrelationId,\r\n    EndpointAccount,\r\n    ProcessGuid,\r\n    ProcessId,\r\n    Image,\r\n    CommandLine,\r\n    ParentImage,\r\n    EncodedCommand,\r\n    PolicyBypass,\r\n    HiddenWindow,\r\n    CorrelationSeconds,\r\n    CloudReadyAt,\r\n    EndpointIngestedAt,\r\n    PairReadyAt,\r\n    FirstCorrelationReadyAt,\r\n    CandidateOperations,\r\n    DetectionReason\r\n| extend\r\n    CloudActorUserName = extract(@\"^([^@\\s]+)@([^@\\s]+)$\", 1, CloudActor),\r\n    CloudActorUPNSuffix = extract(@\"^([^@\\s]+)@([^@\\s]+)$\", 2, CloudActor),\r\n    EndpointDomain = extract(@\"^([^\\\\]+)\\\\([^\\\\]+)$\", 1, EndpointAccount),\r\n    EndpointUserName = extract(@\"^([^\\\\]+)\\\\([^\\\\]+)$\", 2, EndpointAccount),\r\n    EndpointHostName = tostring(split(Host, \".\")[0])\r\n| order by TimeGenerated desc\r\n",
+                "queryFrequency": "PT5M",
+                "queryPeriod": "PT30M",
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "suppressionDuration": "PT5H",
+                "suppressionEnabled": false,
+                "startTimeUtc": null,
+                "tactics": [
+                    "Execution"
+                ],
+                "techniques": [
+                    "T1059"
+                ],
+                "subTechniques": [
+                    "T1059.001"
+                ],
+                "alertRuleTemplateName": null,
+                "incidentConfiguration": {
+                    "createIncident": true,
+                    "groupingConfiguration": {
+                        "enabled": true,
+                        "reopenClosedIncident": false,
+                        "lookbackDuration": "PT1H",
+                        "matchingMethod": "AllEntities",
+                        "groupByEntities": [],
+                        "groupByAlertDetails": [],
+                        "groupByCustomDetails": []
+                    }
+                },
+                "eventGroupingSettings": {
+                    "aggregationKind": "AlertPerResult"
+                },
+                "alertDetailsOverride": {
+                    "alertDescriptionFormat": "Suspicious PowerShell execution on {{AzureVMName}} was temporally associated with a successful {{ManagementType}} operation within {{CorrelationSeconds}} seconds. Investigate both cloud and endpoint identities and verify authorization.",
+                    "alertDynamicProperties": []
+                },
+                "customDetails": {
+                    "DetectionID": "DetectionID",
+                    "DetectionReason": "DetectionReason",
+                    "ManagementType": "ManagementType",
+                    "AzureVMName": "AzureVMName",
+                    "CorrelationId": "CorrelationId",
+                    "ProcessGuid": "ProcessGuid",
+                    "ProcessId": "ProcessId",
+                    "CorrelationSeconds": "CorrelationSeconds",
+                    "CandidateOperations": "CandidateOperations",
+                    "FirstReadyAt": "FirstCorrelationReadyAt",
+                    "CloudAnchor": "CloudAnchor",
+                    "EndpointAccount": "EndpointAccount",
+                    "EncodedCommand": "EncodedCommand",
+                    "PolicyBypass": "PolicyBypass",
+                    "HiddenWindow": "HiddenWindow"
+                },
+                "entityMappings": [
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Name",
+                                "columnName": "CloudActorUserName"
+                            },
+                            {
+                                "identifier": "UPNSuffix",
+                                "columnName": "CloudActorUPNSuffix"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "IP",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Address",
+                                "columnName": "CloudActorIP"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "AzureResource",
+                        "fieldMappings": [
+                            {
+                                "identifier": "ResourceId",
+                                "columnName": "VMResourceId"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "Account",
+                        "fieldMappings": [
+                            {
+                                "identifier": "Name",
+                                "columnName": "EndpointUserName"
+                            },
+                            {
+                                "identifier": "NTDomain",
+                                "columnName": "EndpointDomain"
+                            }
+                        ]
+                    },
+                    {
+                        "entityType": "Host",
+                        "fieldMappings": [
+                            {
+                                "identifier": "HostName",
+                                "columnName": "EndpointHostName"
+                            }
+                        ]
+                    }
+                ],
+                "sentinelEntitiesMappings": null,
+                "templateVersion": null
+            }
+        }
+    ]
+}

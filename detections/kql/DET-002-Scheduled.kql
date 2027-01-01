@@ -1,0 +1,69 @@
+﻿// DET-002: Suspicious PowerShell Execution
+// MITRE ATT&CK: T1059.001 - PowerShell
+// Author: Wesam Basli
+let Lookback = 15m;
+let RuleFrequency = 5m;
+Event
+| where TimeGenerated >= ago(Lookback)
+| where EventLog =~ "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| extend IngestedAt = ingestion_time(), ParsedXML = parse_xml(tostring(EventData))
+| mv-apply Field = ParsedXML.DataItem.EventData.Data on (
+    summarize Fields = make_bag(
+        bag_pack(
+            tostring(Field["@Name"]),
+            tostring(Field["#text"])
+        )
+    )
+)
+| extend
+    Host = tolower(Computer),
+    Image = tostring(Fields.Image),
+    CommandLine = tostring(Fields.CommandLine),
+    ParentImage = tostring(Fields.ParentImage),
+    ProcessGuid = tostring(Fields.ProcessGuid),
+    ProcessId = tostring(Fields.ProcessId),
+    Account = tostring(Fields.User),
+    Hashes = tostring(Fields.Hashes)
+| where Image endswith "\\powershell.exe"
+    or Image endswith "\\pwsh.exe"
+| extend Cmd = tolower(CommandLine)
+| extend
+    EncodedCommand = Cmd matches regex
+        @"(^|\s)-(encodedcommand|enc)(\s|:|$)",
+    ExecutionPolicyBypass = Cmd matches regex
+        @"(^|\s)-executionpolicy\s+bypass(\s|$)",
+    HiddenWindow = Cmd matches regex
+        @"(^|\s)-windowstyle\s+hidden(\s|$)",
+    NoProfile = Cmd matches regex
+        @"(^|\s)-noprofile(\s|$)",
+    NonInteractive = Cmd matches regex
+        @"(^|\s)-noninteractive(\s|$)"
+| where EncodedCommand
+    or (ExecutionPolicyBypass and HiddenWindow)
+| extend
+    DetectionID = "DET-002",
+    DetectionReason = case(
+        EncodedCommand and ExecutionPolicyBypass and HiddenWindow,
+            "Encoded command and concealed policy override",
+        EncodedCommand,
+            "Encoded PowerShell command",
+        "Execution policy override with hidden window")
+| extend AccountParts = split(Account, "\\")
+| extend
+    UserName = iff(array_length(AccountParts) >= 2,
+        tostring(AccountParts[1]), Account),
+    Domain = iff(array_length(AccountParts) >= 2,
+        tostring(AccountParts[0]), "")
+| project
+    TimeGenerated, IngestedAt, DetectionID, Host, Account, UserName, Domain,
+    Image, CommandLine, ParentImage,
+    ProcessGuid, ProcessId, Hashes,
+    EncodedCommand, ExecutionPolicyBypass,
+    HiddenWindow, NoProfile, NonInteractive,
+    DetectionReason
+| where isnotempty(ProcessGuid) and isnotnull(IngestedAt)
+| summarize arg_min(IngestedAt, *) by Host, ProcessGuid
+| where IngestedAt > ago(RuleFrequency)
+| order by TimeGenerated desc
+

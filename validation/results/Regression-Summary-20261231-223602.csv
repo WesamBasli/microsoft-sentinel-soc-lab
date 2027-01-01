@@ -1,0 +1,7 @@
+﻿"Detection","Expected","Passed","Failed","Status","DurationSeconds"
+"DET-001","8","8","0","PASS","1.53"
+"DET-002","13","13","0","PASS","1.83"
+"DET-003","9","9","0","PASS","1.38"
+"DET-004","12","12","0","PASS","2.44"
+"DET-005","16","16","0","PASS","3.13"
+"DET-006","9","9","0","PASS","2.22"

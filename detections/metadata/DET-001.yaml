@@ -1,0 +1,130 @@
+﻿id: DET-001
+title: Repeated Logon Failures Followed by Success
+status: deployed_validated
+version: "0.3.0"
+author: Wesam Basli
+created: 2026-12-29
+last_modified: 2026-12-29
+
+severity: medium
+
+mitre_attack:
+  tactic: Credential Access
+  tactic_id: TA0006
+  technique: Brute Force
+  technique_id: T1110
+  subtechnique: Password Guessing
+  subtechnique_id: T1110.001
+
+data_source:
+  platform: Windows
+  table: SecurityEvent
+  event_ids:
+    - 4625
+    - 4624
+
+detection:
+  failure_threshold: 5
+  correlation_window_minutes: 10
+  require_subsequent_success: true
+  supported_logon_types:
+    - 2
+    - 3
+    - 10
+  correlation_fields:
+    - Computer
+    - TargetDomainName
+    - TargetUserName
+    - LogonType
+
+analytics:
+  query_frequency_minutes: 5
+  query_lookback_minutes: 20
+  deployment_status: deployed
+  incident_validation_status: passed
+
+false_positives:
+  - Repeated legitimate password entry mistakes
+  - Stale credentials causing repeated network authentication
+  - Legitimate authentication retries
+
+limitations:
+  - Requires Windows authentication audit events
+  - Does not prove account compromise
+  - Does not detect distributed password spraying
+  - Source IP may be unavailable for local authentication
+  - Live testing covered interactive logon type 2 only
+  - Logon types 3 and 10 require separate live validation
+  - Overlapping scheduled lookback windows may repeat matches
+  - Production false-positive rates have not been established
+
+validation:
+  required_positive_tests: 3
+  required_negative_tests: 3
+  completed_positive_tests: 3
+  completed_negative_tests: 3
+  validated_logon_types:
+    - 2
+  status: passed
+  scope: controlled_live_testing
+  metrics:
+    true_positives: 3
+    true_negatives: 3
+    false_positives: 0
+    false_negatives: 0
+    accuracy: 1.0
+    precision: 1.0
+    recall: 1.0
+    f1_score: 1.0
+  telemetry:
+    expected_events: 29
+    observed_events: 29
+    failed_logons: 23
+    successful_logons: 6
+    completeness: 1.0
+    mean_ingestion_delay_seconds: 32.45
+  cleanup:
+    temporary_accounts_remaining: 0
+    status: verified
+  evidence:
+    report: 02-Documentation/DET-001-Live-Validation.md
+    screenshot_range: "168-177"
+
+artifacts:
+  kql: detections/kql/DET-001.kql
+  emulation: threat-emulation/scripts/Test-DET001.ps1
+  parameterized_emulation: threat-emulation/scripts/Test-DET001-Parameterized.ps1
+
+
+scheduled_validation:
+  status: passed
+  positive_tests_passed: 1
+  negative_tests_passed: 1
+  expected_events: 11
+  observed_events: 11
+  duplicate_match_prevention:
+    status: passed
+    method: ingestion_aware_threshold_correlation
+    exactly_once_guarantee: false
+
+end_to_end_validation:
+  status: passed
+  positive_tests_passed: 1
+  negative_tests_passed: 1
+  expected_events: 11
+  observed_events: 11
+  alerts_generated: 1
+  incidents_generated: 1
+  incident_number: 1
+  entity_mappings_verified: 2
+  custom_details_verified: 8
+  dynamic_description_verified: true
+  success_to_alert_seconds: 547.54
+  latest_ingestion_to_alert_seconds: 509.57
+  incident_investigation_status: pending
+
+deployment_artifacts:
+  scheduled_kql: detections/kql/DET-001-Scheduled.kql
+  analytics_rule: detections/analytics-rules/DET-001-Scheduled-Analytics-Rule.json
+  evidence:
+    screenshot_range: "178-191"

@@ -1,0 +1,68 @@
+{
+    "$schema":  "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion":  "1.0.0.0",
+    "parameters":  {
+                       "workspace":  {
+                                         "type":  "String"
+                                     },
+                       "automationRuleId":  {
+                                                "type":  "string"
+                                            },
+                       "analyticRuleIds":  {
+                                               "metadata":  {
+                                                                "description":  "Six analytics rule GUIDs from the target workspace."
+                                                            },
+                                               "type":  "array"
+                                           },
+                       "playbookResourceId":  {
+                                                  "type":  "string"
+                                              },
+                       "tenantId":  {
+                                        "type":  "string"
+                                    }
+                   },
+    "resources":  [
+                      {
+                          "id":  "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/AutomationRules/\u0027, parameters(\u0027automationRuleId\u0027))]",
+                          "name":  "[concat(parameters(\u0027workspace\u0027),\u0027/Microsoft.SecurityInsights/\u0027, parameters(\u0027automationRuleId\u0027))]",
+                          "type":  "Microsoft.OperationalInsights/workspaces/providers/AutomationRules",
+                          "apiVersion":  "2024-04-01-preview",
+                          "properties":  {
+                                             "displayName":  "AUTO-001 - SOC Incident Triage",
+                                             "order":  1,
+                                             "triggeringLogic":  {
+                                                                     "isEnabled":  true,
+                                                                     "triggersOn":  "Incidents",
+                                                                     "triggersWhen":  "Created",
+                                                                     "conditions":  [
+                                                                                        {
+                                                                                            "conditionType":  "Property",
+                                                                                            "conditionProperties":  {
+                                                                                                                        "propertyName":  "IncidentRelatedAnalyticRuleIds",
+                                                                                                                        "operator":  "Contains",
+                                                                                                                        "propertyValues":  [
+                                                                                                                                               "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/alertRules/\u0027, parameters(\u0027analyticRuleIds\u0027)[0])]",
+                                                                                                                                               "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/alertRules/\u0027, parameters(\u0027analyticRuleIds\u0027)[1])]",
+                                                                                                                                               "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/alertRules/\u0027, parameters(\u0027analyticRuleIds\u0027)[2])]",
+                                                                                                                                               "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/alertRules/\u0027, parameters(\u0027analyticRuleIds\u0027)[3])]",
+                                                                                                                                               "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/alertRules/\u0027, parameters(\u0027analyticRuleIds\u0027)[4])]",
+                                                                                                                                               "[concat(resourceId(\u0027Microsoft.OperationalInsights/workspaces/providers\u0027, parameters(\u0027workspace\u0027), \u0027Microsoft.SecurityInsights\u0027),\u0027/alertRules/\u0027, parameters(\u0027analyticRuleIds\u0027)[5])]"
+                                                                                                                                           ]
+                                                                                                                    }
+                                                                                        }
+                                                                                    ]
+                                                                 },
+                                             "actions":  [
+                                                             {
+                                                                 "order":  1,
+                                                                 "actionType":  "RunPlaybook",
+                                                                 "actionConfiguration":  {
+                                                                                             "logicAppResourceId":  "[parameters(\u0027playbookResourceId\u0027)]",
+                                                                                             "tenantId":  "[parameters(\u0027tenantId\u0027)]"
+                                                                                         }
+                                                             }
+                                                         ]
+                                         }
+                      }
+                  ]
+}

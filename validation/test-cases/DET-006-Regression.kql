@@ -1,0 +1,117 @@
+﻿let BaseTime = now();
+let Expected = datatable(
+    TestCase: string,
+    TestEventID: int,
+    AgeMinutes: long,
+    HasIdentity: bool,
+    ExpectedCount: long
+)
+[
+    "recent_clearing", 1102, 5, true, 1,
+    "missing_identity", 1102, 5, false, 1,
+    "inside_lookback", 1102, 29, true, 1,
+    "lookback_boundary", 1102, 30, true, 0,
+    "outside_lookback", 1102, 31, true, 0,
+    "audit_policy_change", 4719, 5, true, 0,
+    "logging_service_shutdown", 1100, 5, true, 0,
+    "successful_logon", 4624, 5, true, 0,
+    "duplicate_record", 1102, 5, true, 2
+];
+let BaseEvents = Expected
+    | project
+        TimeGenerated = BaseTime - AgeMinutes * 1m,
+        Computer = TestCase,
+        EventID = TestEventID,
+        Activity = "SYNTHETIC TEST EVENT",
+        Account = iff(
+            HasIdentity,
+            "TESTLAB\\synthetic-user",
+            ""
+        ),
+        SubjectUserName = iff(
+            HasIdentity,
+            "synthetic-user",
+            ""
+        ),
+        SubjectDomainName = iff(
+            HasIdentity,
+            "TESTLAB",
+            ""
+        ),
+        SubjectUserSid = iff(
+            HasIdentity,
+            "synthetic-test-sid",
+            ""
+        ),
+        FixtureIngestedAt = BaseTime - 1m;
+let FixtureEvents = union BaseEvents,
+    (BaseEvents | where Computer == "duplicate_record");
+let ActualMatches = (FixtureEvents
+| where TimeGenerated > ago(30m)
+| where EventID == 1102
+| extend
+    ActorUsername = tostring(column_ifexists("SubjectUserName", "")),
+    ActorDomain = tostring(column_ifexists("SubjectDomainName", "")),
+    ActorSID = tostring(column_ifexists("SubjectUserSid", ""))
+| extend
+    IngestionTime = FixtureIngestedAt,
+    DetectionId = "DET-006"
+| project
+    TimeGenerated,
+    IngestionTime,
+    DetectionId,
+    Computer,
+    EventID,
+    Activity,
+    Account,
+    ActorUsername,
+    ActorDomain,
+    ActorSID
+);
+Expected
+| extend ExpectedActor = iff(
+    ExpectedCount > 0 and HasIdentity,
+    "synthetic-user",
+    ""
+)
+| extend ExpectedDomain = iff(
+    ExpectedCount > 0 and HasIdentity,
+    "TESTLAB",
+    ""
+)
+| extend ExpectedSID = iff(
+    ExpectedCount > 0 and HasIdentity,
+    "synthetic-test-sid",
+    ""
+)
+| join kind=leftouter (
+    ActualMatches
+    | summarize
+        MatchCount = count(),
+        ActualActor = take_any(ActorUsername),
+        ActualDomain = take_any(ActorDomain),
+        ActualSID = take_any(ActorSID)
+        by TestCase = Computer
+) on TestCase
+| extend
+    ActualCount = coalesce(MatchCount, 0),
+    ActualActor = tostring(ActualActor),
+    ActualDomain = tostring(ActualDomain),
+    ActualSID = tostring(ActualSID)
+| extend TestResult = iff(
+    ActualCount == ExpectedCount
+    and ActualActor == ExpectedActor
+    and ActualDomain == ExpectedDomain
+    and ActualSID == ExpectedSID,
+    "PASS",
+    "FAIL"
+)
+| project
+    TestCase,
+    ExpectedCount,
+    ActualCount,
+    ActualActor,
+    ActualDomain,
+    ActualSID,
+    TestResult
+| order by TestCase asc

@@ -1,0 +1,58 @@
+﻿id: DET-006
+title: Windows Security Audit Log Clearing
+status: deployed
+version: 0.2.0
+author: Wesam Basli
+created: 2026-12-31
+severity: high
+
+description: >
+  Detects Windows Security Event ID 1102, indicating
+  that the security audit log has been cleared.
+  This activity may indicate an attempt to remove
+  forensic evidence or evade security monitoring.
+
+mitre_attack:
+  tactic: TA0005
+  tactic_name: Defense Evasion
+  technique: T1070.001
+  technique_name: Clear Windows Event Logs
+
+data_sources:
+  - table: SecurityEvent
+    event_ids:
+      - 1102
+
+analytics:
+  query_frequency_minutes: 5
+  query_lookback_minutes: 30
+  trigger_operator: greater_than
+  trigger_threshold: 0
+
+false_positives:
+  - Authorized administrative maintenance
+  - Approved troubleshooting procedures
+  - Legitimate log management activities
+
+limitations:
+  - Requires Security Event ID 1102 collection.
+  - Cannot detect events lost before ingestion.
+  - Does not cover clearing of other event log channels.
+  - Account attribution depends on available event fields.
+  - Overlapping query windows may produce repeated alerts.
+
+validation:
+  baseline: passed
+  synthetic_positive_tests: 1
+  synthetic_negative_tests: 4
+  synthetic_tests_passed: 5
+  live_event_validation: not_tested
+  sentinel_incident_validation: passed_synthetic
+  production_rule_execution: pending
+  deployment_validation: passed
+  entity_mapping_validation: passed_synthetic
+  custom_details_expected: 8
+  custom_details_validated: 8
+  temporary_rule_cleanup: passed
+  synthetic_incident_id: 7
+  synthetic_incident_classification: benign_positive

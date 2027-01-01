@@ -1,0 +1,17 @@
+﻿SecurityEvent
+| where TimeGenerated > ago(24h)
+| where EventID == 1102
+| extend
+    ActorUsername = tostring(column_ifexists("SubjectUserName", "")),
+    ActorDomain = tostring(column_ifexists("SubjectDomainName", "")),
+    ActorSID = tostring(column_ifexists("SubjectUserSid", ""))
+| project
+    TimeGenerated,
+    Computer,
+    EventID,
+    Activity,
+    Account,
+    ActorUsername,
+    ActorDomain,
+    ActorSID
+| order by TimeGenerated desc

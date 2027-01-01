@@ -1,0 +1,302 @@
+﻿let BaseTime = now();
+let ResourcePrefix = strcat(
+    "/subscriptions/00000000-0000-0000-0000-000000000000",
+    "/resourceGroups/test-rg",
+    "/providers/Microsoft.Compute/virtualMachines/"
+);
+let Expected = datatable(
+    TestCase: string,
+    Management: string,
+    CloudPattern: string,
+    EndpointOffset: long,
+    EndpointKind: string,
+    EndpointFresh: bool,
+    CloudFresh: bool,
+    ExpectedCount: long,
+    ExpectedCandidates: long,
+    ExpectedSeconds: long
+)
+[
+    "run_valid", "RunCommand", "normal", 10, "normal", true, true, 1, 1, 120,
+    "serial_valid", "SerialConsole", "normal", 7, "normal", true, true, 1, 1, 60,
+    "run_before", "RunCommand", "normal", 13, "normal", true, true, 0, 0, 0,
+    "run_late", "RunCommand", "normal", 6, "normal", true, true, 0, 0, 0,
+    "serial_before", "SerialConsole", "normal", 10, "normal", true, true, 0, 0, 0,
+    "wrong_vm", "RunCommand", "normal", 10, "mismatch", true, true, 0, 0, 0,
+    "missing_start", "RunCommand", "no_start", 10, "normal", true, true, 0, 0, 0,
+    "missing_success", "RunCommand", "no_success", 10, "normal", true, true, 0, 0, 0,
+    "failed_cloud", "RunCommand", "failed", 10, "normal", true, true, 0, 0, 0,
+    "benign_process", "RunCommand", "normal", 10, "benign", true, true, 0, 0, 0,
+    "old_pair", "RunCommand", "normal", 10, "normal", false, false, 0, 0, 0,
+    "delayed_endpoint", "RunCommand", "normal", 10, "normal", true, false, 1, 1, 120,
+    "delayed_cloud", "RunCommand", "normal", 10, "normal", false, true, 1, 1, 120,
+    "duplicate_endpoint", "RunCommand", "normal", 10, "duplicate", true, true, 1, 1, 120,
+    "overlapping_operations", "RunCommand", "overlap", 10, "normal", true, false, 1, 2, 60,
+    "overlap_old_ready", "RunCommand", "overlap_old", 10, "normal", false, false, 0, 0, 0
+];
+let CloudOperations = union
+    (Expected
+     | extend CloudOffset = 0,
+        OperationID = strcat(TestCase, "-primary")),
+    (Expected
+     | where CloudPattern in ("overlap", "overlap_old")
+     | extend CloudOffset = 1,
+        OperationID = strcat(TestCase, "-secondary"),
+        CloudFresh = (CloudPattern == "overlap_old"));
+let FixtureCloud = CloudOperations
+    | mv-expand State = dynamic(["Start", "Success", "Failure"]) to typeof(string)
+    | where State != "Failure" or CloudPattern == "failed"
+    | where not(CloudPattern == "no_start" and State == "Start")
+    | where not(CloudPattern == "no_success" and State == "Success")
+    | project
+        TimeGenerated = case(
+            State == "Start", BaseTime - 12m + CloudOffset * 1m,
+            State == "Success", BaseTime - 8m + CloudOffset * 1m,
+            BaseTime - 7m + CloudOffset * 1m
+        ),
+        CategoryValue = "Administrative",
+        OperationNameValue = iff(
+            Management == "RunCommand",
+            "Microsoft.Compute/virtualMachines/runCommand/action",
+            "Microsoft.SerialConsole/serialPorts/connect/action"
+        ),
+        ActivityStatusValue = State,
+        CorrelationId = OperationID,
+        _ResourceId = strcat(ResourcePrefix, TestCase),
+        ResourceId = "",
+        Properties_d = dynamic({}),
+        Caller = "synthetic-cloud-user@example.invalid",
+        CallerIpAddress = "192.0.2.30",
+        FixtureIngestedAt = iff(
+            CloudFresh,
+            BaseTime - 1m,
+            BaseTime - 6m
+        );
+let BaseEndpoint = Expected
+    | project
+        TimeGenerated = BaseTime - EndpointOffset * 1m,
+        Computer = TestCase,
+        EventLog = "Microsoft-Windows-Sysmon/Operational",
+        EventID = 1,
+        _ResourceId = strcat(
+            ResourcePrefix,
+            iff(
+                EndpointKind == "mismatch",
+                strcat(TestCase, "-other-vm"),
+                TestCase
+            )
+        ),
+        FixtureIngestedAt = iff(
+            EndpointFresh,
+            BaseTime - 1m,
+            BaseTime - 6m
+        ),
+        EventData = strcat(
+            '<DataItem><EventData>',
+            '<Data Name="Image">C:\\Test\\powershell.exe</Data>',
+            '<Data Name="CommandLine">',
+            iff(
+                EndpointKind == "benign",
+                "powershell.exe -NoProfile",
+                "powershell.exe -enc TEST_TOKEN"
+            ),
+            '</Data>',
+            '<Data Name="ProcessGuid">test-', TestCase, '</Data>',
+            '<Data Name="ProcessId">1000</Data>',
+            '<Data Name="ParentImage">C:\\Test\\parent.exe</Data>',
+            '<Data Name="User">TESTLAB\\synthetic-user</Data>',
+            '</EventData></DataItem>'
+        );
+let FixtureEndpoint = union BaseEndpoint,
+    (BaseEndpoint
+     | where Computer == "duplicate_endpoint"
+     | extend FixtureIngestedAt = BaseTime - 30s);
+// DET-005: Cloud-to-Endpoint Activity Correlation
+// Author: Wesam Basli
+// Temporal association does not establish causation.
+let Lookback = 30m;
+let RuleFrequency = 5m;
+let CorrelationWindow = 5m;
+let CloudManagement = FixtureCloud
+| extend CloudIngestedAt = FixtureIngestedAt
+| where TimeGenerated >= ago(Lookback)
+| where CategoryValue =~ "Administrative"
+| where OperationNameValue in~ (
+    "Microsoft.Compute/virtualMachines/runCommand/action",
+    "Microsoft.SerialConsole/serialPorts/connect/action")
+| where isnotempty(CorrelationId)
+| extend ResourcePath = coalesce(
+    _ResourceId,
+    ResourceId,
+    tostring(Properties_d.entity))
+| extend VMResourceId = tolower(extract(
+    @"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.compute/virtualmachines/[^/]+)(?:/|$)",
+    1, ResourcePath))
+| where isnotempty(VMResourceId)
+| extend ManagementType = iff(
+    OperationNameValue endswith "/runCommand/action",
+    "RunCommand",
+    "SerialConsole")
+| summarize
+    CloudStartIngestedAt = minif(CloudIngestedAt, ActivityStatusValue =~ "Start"),
+    CloudSuccessIngestedAt = minif(CloudIngestedAt, ActivityStatusValue in~ ("Success", "Succeeded")),
+    CloudStart = minif(TimeGenerated, ActivityStatusValue =~ "Start"),
+    CloudSuccess = minif(TimeGenerated, ActivityStatusValue in~ ("Success", "Succeeded")),
+    CloudFailure = minif(TimeGenerated, ActivityStatusValue in~ ("Failure", "Failed")),
+    CloudActor = take_anyif(tostring(Caller), ActivityStatusValue in~ ("Success", "Succeeded")),
+    CloudActorIP = take_anyif(tostring(CallerIpAddress), ActivityStatusValue in~ ("Success", "Succeeded"))
+    by VMResourceId, ManagementType, CorrelationId
+| where isnotnull(CloudStart) and isnotnull(CloudSuccess)
+| where isnull(CloudFailure) and CloudSuccess >= CloudStart
+| where isnotnull(CloudStartIngestedAt) and isnotnull(CloudSuccessIngestedAt)
+| extend CloudReadyAt = max_of(CloudStartIngestedAt, CloudSuccessIngestedAt)
+| extend CloudAnchor = iff(
+    ManagementType == "RunCommand",
+    CloudStart,
+    CloudSuccess);
+let EndpointProcesses = FixtureEndpoint
+| extend EndpointIngestedAt = FixtureIngestedAt
+| where TimeGenerated >= ago(Lookback)
+| where EventLog =~ "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| extend VMResourceId = tolower(extract(
+    @"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.compute/virtualmachines/[^/]+)(?:/|$)",
+    1, tostring(_ResourceId)))
+| where isnotempty(VMResourceId)
+| extend ParsedXML = parse_xml(tostring(EventData))
+| mv-apply Field = ParsedXML.DataItem.EventData.Data on (
+    summarize Fields = make_bag(
+        bag_pack(tostring(Field["@Name"]), tostring(Field["#text"])))
+)
+| extend
+    Image = tostring(Fields.Image),
+    CommandLine = tostring(Fields.CommandLine),
+    ProcessGuid = tostring(Fields.ProcessGuid),
+    ProcessId = tostring(Fields.ProcessId),
+    ParentImage = tostring(Fields.ParentImage),
+    EndpointAccount = tostring(Fields.User)
+| where Image endswith "\\powershell.exe"
+    or Image endswith "\\pwsh.exe"
+| where isnotempty(ProcessGuid)
+| extend NormalizedCommand = tolower(CommandLine)
+| extend
+    EncodedCommand = NormalizedCommand matches regex
+        @"(^|\s)-(encodedcommand|enc)(\s|:|$)",
+    PolicyBypass = NormalizedCommand matches regex
+        @"(^|\s)-executionpolicy\s+bypass(\s|$)",
+    HiddenWindow = NormalizedCommand matches regex
+        @"(^|\s)-windowstyle\s+hidden(\s|$)"
+| where EncodedCommand or (PolicyBypass and HiddenWindow)
+| project
+    VMResourceId,
+    Host = tolower(Computer),
+    ProcessTime = TimeGenerated,
+    EndpointIngestedAt,
+    ProcessGuid,
+    ProcessId,
+    Image,
+    CommandLine,
+    ParentImage,
+    EndpointAccount,
+    EncodedCommand,
+    PolicyBypass,
+    HiddenWindow
+| where isnotnull(EndpointIngestedAt)
+| summarize arg_min(EndpointIngestedAt, *) by VMResourceId, ProcessGuid;
+let ActualMatches = (EndpointProcesses
+| join kind=inner CloudManagement on VMResourceId
+| where ProcessTime >= CloudAnchor
+    and ProcessTime <= CloudAnchor + CorrelationWindow
+| extend PairReadyAt = max_of(CloudReadyAt, EndpointIngestedAt)
+| summarize
+    arg_max(CloudAnchor, *),
+    FirstCorrelationReadyAt = min(PairReadyAt),
+    CandidateOperations = count()
+    by VMResourceId, ProcessGuid
+| where FirstCorrelationReadyAt > ago(RuleFrequency)
+| extend
+    DetectionID = "DET-005",
+    TimeGenerated = ProcessTime,
+    AzureVMName = extract(
+        @"/virtualmachines/([^/]+)", 1, VMResourceId),
+    CorrelationSeconds = datetime_diff(
+        "second", ProcessTime, CloudAnchor),
+    DetectionReason = strcat(
+        "Suspicious PowerShell temporally associated with ",
+        ManagementType)
+| project
+    TimeGenerated,
+    DetectionID,
+    AzureVMName,
+    VMResourceId,
+    Host,
+    ManagementType,
+    CloudActor,
+    CloudActorIP,
+    CloudStart,
+    CloudSuccess,
+    CloudAnchor,
+    CorrelationId,
+    EndpointAccount,
+    ProcessGuid,
+    ProcessId,
+    Image,
+    CommandLine,
+    ParentImage,
+    EncodedCommand,
+    PolicyBypass,
+    HiddenWindow,
+    CorrelationSeconds,
+    CloudReadyAt,
+    EndpointIngestedAt,
+    PairReadyAt,
+    FirstCorrelationReadyAt,
+    CandidateOperations,
+    DetectionReason
+| extend
+    CloudActorUserName = extract(@"^([^@\s]+)@([^@\s]+)$", 1, CloudActor),
+    CloudActorUPNSuffix = extract(@"^([^@\s]+)@([^@\s]+)$", 2, CloudActor),
+    EndpointDomain = extract(@"^([^\\]+)\\([^\\]+)$", 1, EndpointAccount),
+    EndpointUserName = extract(@"^([^\\]+)\\([^\\]+)$", 2, EndpointAccount),
+    EndpointHostName = tostring(split(Host, ".")[0])
+| order by TimeGenerated desc
+);
+Expected
+| extend ExpectedManagement = iff(
+    ExpectedCount > 0,
+    Management,
+    ""
+)
+| join kind=leftouter (
+    ActualMatches
+    | summarize
+        MatchCount = count(),
+        ActualCandidates = take_any(CandidateOperations),
+        ActualSeconds = take_any(CorrelationSeconds),
+        ActualManagement = take_any(ManagementType)
+        by TestCase = Host
+) on TestCase
+| extend
+    ActualCount = coalesce(MatchCount, 0),
+    ActualCandidates = coalesce(ActualCandidates, 0),
+    ActualSeconds = coalesce(ActualSeconds, 0),
+    ActualManagement = tostring(ActualManagement)
+| extend TestResult = iff(
+    ActualCount == ExpectedCount
+    and ActualCandidates == ExpectedCandidates
+    and ActualSeconds == ExpectedSeconds
+    and ActualManagement == ExpectedManagement,
+    "PASS",
+    "FAIL"
+)
+| project
+    TestCase,
+    ExpectedCount,
+    ActualCount,
+    ExpectedCandidates,
+    ActualCandidates,
+    ExpectedSeconds,
+    ActualSeconds,
+    ActualManagement,
+    TestResult
+| order by TestCase asc

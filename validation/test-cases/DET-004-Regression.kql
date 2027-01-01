@@ -1,0 +1,189 @@
+﻿let BaseTime = now();
+let Expected = datatable(
+    TestCase: string,
+    OperationKind: string,
+    ActivityStatus: string,
+    Category: string,
+    ResourceSource: string,
+    Fresh: bool,
+    HasEventID: bool,
+    ActorKind: string,
+    ExpectedCount: long,
+    ExpectedOperation: string
+)
+[
+    "rule_write", "write", "Success", "Administrative", "primary", true, true, "upn", 1, "Rule creation or modification",
+    "rule_delete", "delete", "Succeeded", "Administrative", "primary", true, true, "upn", 1, "Rule deletion",
+    "failed_operation", "write", "Failed", "Administrative", "primary", true, true, "upn", 0, "",
+    "read_operation", "read", "Success", "Administrative", "primary", true, true, "upn", 0, "",
+    "wrong_category", "write", "Success", "Policy", "primary", true, true, "upn", 0, "",
+    "old_ingestion", "write", "Success", "Administrative", "primary", false, true, "upn", 0, "",
+    "resourceid_fallback", "write", "Success", "Administrative", "secondary", true, true, "upn", 1, "Rule creation or modification",
+    "property_fallback", "write", "Success", "Administrative", "property", true, true, "upn", 1, "Rule creation or modification",
+    "primary_priority", "write", "Success", "Administrative", "primary", true, true, "upn", 1, "Rule creation or modification",
+    "duplicate_eventid", "write", "Success", "Administrative", "primary", true, true, "upn", 1, "Rule creation or modification",
+    "duplicate_hash", "write", "Success", "Administrative", "primary", true, false, "upn", 1, "Rule creation or modification",
+    "non_upn_actor", "write", "Success", "Administrative", "primary", true, true, "application", 1, "Rule creation or modification"
+];
+let BaseEvents = Expected
+    | extend FullPath = strcat(
+        "/subscriptions/00000000-0000-0000-0000-000000000000",
+        "/resourceGroups/test-rg",
+        "/providers/Microsoft.Network/networkSecurityGroups/test-nsg",
+        "/securityRules/", TestCase
+    )
+    | extend DecoyPath = replace_string(
+        FullPath,
+        "/securityRules/",
+        "/securityRules/decoy-"
+    )
+    | project
+        TimeGenerated = BaseTime - 10m,
+        CategoryValue = Category,
+        OperationNameValue = strcat(
+            "Microsoft.Network/networkSecurityGroups/securityRules/",
+            OperationKind
+        ),
+        ActivityStatusValue = ActivityStatus,
+        _ResourceId = iff(ResourceSource == "primary", FullPath, ""),
+        ResourceId = case(
+            ResourceSource == "secondary", FullPath,
+            TestCase == "primary_priority", DecoyPath,
+            ""
+        ),
+        Properties_d = bag_pack(
+            "entity",
+            iff(ResourceSource == "property", FullPath, DecoyPath)
+        ),
+        Caller = iff(
+            ActorKind == "upn",
+            "synthetic-user@example.invalid",
+            "test-application"
+        ),
+        CallerIpAddress = "192.0.2.20",
+        ResourceGroup = "test-rg",
+        CorrelationId = TestCase,
+        EventDataId = iff(
+            HasEventID,
+            strcat("event-", TestCase),
+            ""
+        ),
+        FixtureIngestedAt = iff(
+            Fresh,
+            BaseTime - 1m,
+            BaseTime - 6m
+        );
+let FixtureEvents = union BaseEvents,
+    (BaseEvents
+     | where CorrelationId in ("duplicate_eventid", "duplicate_hash")
+     | extend FixtureIngestedAt = BaseTime - 30s);
+// DET-004: Azure NSG Security Rule Modification
+// MITRE ATT&CK: T1686.001 - Cloud Firewall
+// Legacy mapping: T1562.007
+// Author: Wesam Basli
+let Lookback = 30m;
+let RuleFrequency = 5m;
+let ActualMatches = (FixtureEvents
+| where TimeGenerated >= ago(Lookback)
+| where CategoryValue =~ "Administrative"
+| where OperationNameValue in~ (
+    "Microsoft.Network/networkSecurityGroups/securityRules/write",
+    "Microsoft.Network/networkSecurityGroups/securityRules/delete"
+)
+| where ActivityStatusValue in~ ("Success", "Succeeded")
+| extend IngestedAt = FixtureIngestedAt
+| extend ResourcePath = coalesce(
+    _ResourceId,
+    ResourceId,
+    tostring(Properties_d.entity))
+| extend
+    NSGName = extract(@"(?i)/networksecuritygroups/([^/]+)", 1, ResourcePath),
+    RuleName = extract(@"(?i)/securityrules/([^/]+)", 1, ResourcePath),
+    OperationType = iff(
+        OperationNameValue endswith "/delete",
+        "Rule deletion",
+        "Rule creation or modification")
+| extend
+    DetectionID = "DET-004",
+    Actor = tostring(Caller),
+    ActorIP = tostring(CallerIpAddress),
+    DetectionReason = strcat("Successful NSG security rule operation: ", OperationType)
+| project
+    IngestedAt,
+    TimeGenerated,
+    DetectionID,
+    OperationNameValue,
+    OperationType,
+    ActivityStatusValue,
+    Actor,
+    ActorIP,
+    ResourceGroup,
+    ResourcePath,
+    NSGName,
+    RuleName,
+    CorrelationId,
+    EventDataId,
+    DetectionReason
+| where isnotnull(IngestedAt)
+| extend DedupKey = iff(
+    isnotempty(EventDataId),
+    tostring(EventDataId),
+    hash_sha256(strcat(
+        tostring(TimeGenerated), "|",
+        ResourcePath, "|",
+        OperationNameValue, "|",
+        Actor, "|",
+        CorrelationId)))
+| summarize arg_min(IngestedAt, *) by DedupKey
+| where IngestedAt > ago(RuleFrequency)
+| project-away DedupKey
+| extend
+    ActorUserName = extract(@"^([^@\s]+)@([^@\s]+)$", 1, Actor),
+    ActorUPNSuffix = extract(@"^([^@\s]+)@([^@\s]+)$", 2, Actor),
+    NSGResourceId = extract(@"(?i)^(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.network/networksecuritygroups/[^/]+)(?:/|$)", 1, ResourcePath)
+| order by TimeGenerated desc
+);
+Expected
+| extend
+    ExpectedNSG = iff(ExpectedCount > 0, "test-nsg", ""),
+    ExpectedRule = iff(ExpectedCount > 0, TestCase, ""),
+    ExpectedActor = iff(
+        ExpectedCount > 0 and ActorKind == "upn",
+        "synthetic-user",
+        ""
+    )
+| join kind=leftouter (
+    ActualMatches
+    | summarize
+        MatchCount = count(),
+        ActualOperation = take_any(OperationType),
+        ActualNSG = take_any(NSGName),
+        ActualRule = take_any(RuleName),
+        ActualActor = take_any(ActorUserName)
+        by TestCase = CorrelationId
+) on TestCase
+| extend
+    ActualCount = coalesce(MatchCount, 0),
+    ActualOperation = tostring(ActualOperation),
+    ActualNSG = tostring(ActualNSG),
+    ActualRule = tostring(ActualRule),
+    ActualActor = tostring(ActualActor)
+| extend TestResult = iff(
+    ActualCount == ExpectedCount
+    and ActualOperation == ExpectedOperation
+    and ActualNSG == ExpectedNSG
+    and ActualRule == ExpectedRule
+    and ActualActor == ExpectedActor,
+    "PASS",
+    "FAIL"
+)
+| project
+    TestCase,
+    ExpectedCount,
+    ActualCount,
+    ActualOperation,
+    ActualNSG,
+    ActualRule,
+    ActualActor,
+    TestResult
+| order by TestCase asc
